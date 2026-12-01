@@ -4,6 +4,7 @@
 > 关联文件：`main_ppo_v0.py`、`ppo/v1/*`、`config/ppo_trainer.yaml`、`constants_ppo.py`
 > 核对时间：2026-12-01，基于本地快照（uni-agent 内置的 verl，`uni_agent/version/version = 0.1.0.dev`）
 > 本文所有行号均指本地快照，不以 GitHub 最新 main 为准。
+> 延伸阅读：《verl-PPO训练过程-解读.md》——逐阶段讲一个训练 step 里数据如何变成梯度。
 
 ---
 
