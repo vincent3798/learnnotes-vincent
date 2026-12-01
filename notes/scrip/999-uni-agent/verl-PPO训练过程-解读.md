@@ -3,6 +3,7 @@
 > 分析对象：`uni-agent-main/verl/verl/trainer/ppo/v1/trainer_base.py` 及其调用的算法/损失实现
 > 核对时间：2026-12-01，行号基于本地快照
 > 前置阅读：《verl-main_ppo-解读.md》（入口与编排）、《Agentic-RL-学习笔记.md》（RL 概念）
+> 概念补充：§16 讲 PPO 的四个模型与 verl 的按需实例化；§17 讲本仓库里 PPO / GRPO / GSPO 的关系，以及 deepswe 配方实际在跑什么。
 >
 > 本文只讲一件事：**一个训练 step 里，数据从轨迹变成梯度，中间每一步算什么、写在哪、读在哪。**
 
@@ -457,6 +458,8 @@ L_pg = Σ_t (L_t · m_t) / Σ_all (m_t)      # 全局有效 token 数
 
 指标：`actor/pg_loss`、`actor/pg_clipfrac`、`actor/ppo_kl`、`actor/pg_clipfrac_lower`。
 
+> **注意**：以上是 `loss_mode=vanilla` 的实现（库默认）。本仓库的 agent 配方默认 `loss_mode=gspo`——裁剪发生在**序列级** ratio 上，公式与 ε 取值都不同，详见 §17.4。下面的熵与 KL 部分对两种 loss 都适用。
+
 #### ② entropy
 
 ```
@@ -591,7 +594,7 @@ A=−1 的轨迹：鼓励降低这些 token 的概率
 
 ## 15. 读训练过程时最容易误解的点
 
-1. **`old_log_probs` 不是 rollout 的 logprob**（默认情况下是重新前向算的）。看到配置里同时有 `rollout_log_probs` 和 `old_log_probs` 不要混。
+1. **`old_log_probs` 不是 rollout 的 logprob**（默认情况下是重新前向算的；deepswe 等配方 `bypass_mode=true` 时例外，二者相等）。看到配置里同时有 `rollout_log_probs` 和 `old_log_probs` 不要混。
 2. **GRPO 不需要 critic**，但仍然有 `values` 字段出现在 TQ 里（可能为空），`_compute_metrics` 用 `use_critic` 决定是否统计。
 3. **`ppo_mini_batch_size` 会乘 `rollout.n`**（`_update_actor` 1829-1830）。配 `n=8` 时实际全局 mini-batch 是 `256×8=2048`，不是 256。
 4. **advantage 在 driver 上算**（CPU），不是 worker。所以 GRPO 的组统计不会引入额外通信。
@@ -604,7 +607,152 @@ A=−1 的轨迹：鼓励降低这些 token 的概率
 
 ---
 
-## 16. 相关文件索引
+## 16. PPO 的四个模型：经典形态与 verl 的按需实例化
+
+### 16.1 经典 PPO-RLHF 的四个模型
+
+InstructGPT 式的 PPO 训练确实有四个模型：
+
+```
+π_θ     actor        策略，要训练
+π_ref   reference    KL 锚点，冻结
+R_φ     reward       打分模型，冻结
+V_ψ     critic       价值函数，估计 baseline，要训练
+```
+
+另外算上 rollout 引擎——它是 π_θ 权重的**推理副本**（vLLM/SGLang），不算第五个"模型"，但实际占第五份显存。所以工程上常说"四个模型、五份权重"。
+
+### 16.2 verl 里角色齐全，但按需创建
+
+`ppo/utils.py:27-41` 的 `Role` 枚举列出了所有角色：`Actor / Rollout / ActorRollout / Critic / RefPolicy / RewardModel / ActorRolloutRef / Env / TeacherModel`。
+
+| 模型 | Role | 是否必需 | 启用条件 | 配置键 |
+|---|---|---|---|---|
+| Actor π_θ | `ActorRollout` / `ActorRolloutRef` | **必需** | — | `actor_rollout_ref.actor.*` |
+| Rollout 副本 | `Rollout` | **必需**（V1） | 总是需要推理引擎 | `actor_rollout_ref.rollout.*` |
+| Reference π_ref | `RefPolicy` | 可选 | `algorithm.use_kl_in_reward` 或 `actor.use_kl_loss`（`ppo/utils.py:75-79`） | `actor_rollout_ref.ref.*` |
+| Critic V_ψ | `Critic` | 可选 | `critic.enable` 显式设置时以它为准；否则 `adv_estimator == gae`（`ppo/utils.py:96-107`） | `critic.*` |
+| Reward R_φ | `RewardModel` | 可选 | `reward.reward_model.enable`（`ppo/utils.py:89-93`） | `reward.reward_model.*` |
+| Teacher | `TeacherModel` | 可选 | `distillation` 启用 | `distillation.*` |
+
+`_init_resource_pool_mgr`（`trainer_base.py:788-848`）按这些判定把 worker 注册进 `role_worker_mapping`；没有注册的角色不会起 actor。
+
+### 16.3 三个容易忽略的省资源机制
+
+1. **LoRA 训练时 ref 复用 actor**：`ref_in_actor = lora_rank > 0 or lora_adapter_path is not None`（`trainer_base.py:234-239`）。此时不额外加载参考模型，前向时传 `no_lora_adapter=True` 即可（`trainer_base.py:1703-1709`）。
+2. **actor / rollout / ref 共卡**：`actor_rollout_ref` 这个名字就是"三者共享一个 WorkerGroup、一组 GPU"，由 `actor_rollout_ref.hybrid_engine` 控制。
+3. **奖励模型可独立成池**：`reward.reward_model.enable_resource_pool=true` 时占用独立的 `reward_pool`，否则与训练共享 `global_pool`（`trainer_base.py:822-835`）。
+
+### 16.4 四个模型分别出现在九段流水线的哪里
+
+| 阶段 | 用到的模型 |
+|---|---|
+| 采样（rollout） | rollout 副本 |
+| 2 奖励（colocate） | R_φ |
+| 4 old_log_prob | π_θ |
+| 5 ref_log_prob | π_ref（或关 adapter 的 π_θ） |
+| 6 values | V_ψ |
+| 8 更新 critic | V_ψ 前向 + 反向 |
+| 9 更新 actor | π_θ 前向 + 反向 |
+
+**所以"四个模型"是 PPO-RLHF 的完整形态；实际起几个，取决于三个 `need_*` 判定和 KL 开关。**
+
+---
+
+## 17. PPO / GRPO / GSPO 的关系：这个仓库到底在跑什么
+
+### 17.1 三个开关是正交的
+
+verl 里"算法"不是一个枚举，而是三组独立配置的组合：
+
+| 维度 | 配置键 | 可选值（节选） | 决定什么 |
+|---|---|---|---|
+| 优势估计 | `algorithm.adv_estimator` | gae / grpo / rloo / reinforce_plus_plus / gdpo / … | advantage 怎么算，是否需要 critic |
+| 策略损失 | `actor.policy_loss.loss_mode` | vanilla / gspo / sapo / clip-cov / kl-cov / gpg / dro / … | ratio 在 token 级还是序列级、怎么裁剪 |
+| KL 约束 | `algorithm.use_kl_in_reward`、`actor.use_kl_loss` | 开/关 | 是否需要 reference 模型 |
+
+`main_ppo` 这个名字是历史命名，指整个"裁剪式策略梯度 + Ray 分布式"框架，不代表一定用 GAE。
+
+### 17.2 两个默认值并不相同
+
+| | 库默认（`ppo_trainer.yaml`） | agent 配方默认（`examples/*/run_train.sh`） |
+|---|---|---|
+| `adv_estimator` | `gae`（`ppo_trainer.yaml:78`） | `grpo`（如 `deepseek_harness/run_train.sh:55`） |
+| critic | 自动启用 | 自动关闭（非 gae） |
+| reward | 通常是模型 | 规则/沙箱判定，无模型 |
+| loss_mode | `vanilla`（`actor.yaml:61`） | `gspo`（`run_train.sh:66`） |
+
+也就是说：**默认配置是经典 PPO；agent 配方是 GRPO 的优势 + GSPO 的损失。**
+
+### 17.3 deepswe 配方的实际参数
+
+`examples/deepseek_harness/run_train.sh:55-66, 76`：
+
+```bash
+ADV_ESTIMATOR=grpo            # 组相对优势
+N=8                           # 每组 8 条轨迹
+LOSS_MODE=gspo                # 序列级重要性比
+CLIP_RATIO_LOW=4e-4
+CLIP_RATIO_HIGH=4e-4
+CLIP_RATIO_C=10.0
+BY_PASS_MODE=True             # old_log_probs = rollout_log_probs，不重算
+USE_KL_IN_REWARD=False  KL_COEF=0.0
+USE_KL_LOSS=False       KL_LOSS_COEF=0.0
+ACTOR_LR=1e-6
+```
+
+由此推出的"实际形态"：
+
+| 项 | 结论 | 依据 |
+|---|---|---|
+| critic | 不创建 | `adv_estimator=grpo`，且脚本未设 `critic.enable` |
+| reference | 不创建 | 两个 KL 开关都是 False → `need_reference_policy=False` |
+| reward model | 不创建 | 奖励来自 `run_task` 的 `TaskResult`（`reward.custom_reward_function`） |
+| old_log_prob | 不重算 | `bypass_mode=True` → `_compute_old_log_prob` 直接复制 `rollout_log_probs`（`trainer_base.py:1640-1648`） |
+| rollout correction | 跳过 | bypass 模式下不算 IS/RS（`trainer_base.py:1766-1769`） |
+| 实际模型 | **actor + rollout 副本** | 上述五条 |
+
+### 17.4 GSPO 与 PPO-clip 的差别
+
+`core_algos.py:1546-1619`：
+
+```
+序列级 log-ratio：  Δ_i = (1/|y_i|) Σ_t log(π_θ/π_old)
+序列级重要性比：    s_i = exp(Δ_i)                       （长度归一化后）
+token 级损失：      L_{i,t} = −A_i · sg[s_i] · (π_θ,t / sg[π_θ,t])
+裁剪：              max(L, −A_i · clip(s_i, 1−ε, 1+ε))
+```
+
+- 与 vanilla 的区别：**裁剪的对象是整条序列的 ratio**，不是逐 token 的 ratio；token 项只作为 straight-through 的梯度通道。
+- 因此 ε 取 `4e-4` 这种量级才合理（token 级 PPO 用 0.2）。`clip_ratio_c=10.0` 在 GSPO 里不参与计算，保留只是脚本通用。
+- 代码注释也说明：论文推荐 `seq-mean-token-mean` 聚合，这里支持多种 `loss_agg_mode`，配方默认 `token-mean`（`run_train.sh:65`）。
+
+### 17.5 想切换算法时改哪里
+
+| 目标 | 改动 |
+|---|---|
+| GRPO + token 级 PPO clip | `policy_loss.loss_mode=vanilla`，`clip_ratio` 恢复到 0.2 量级 |
+| 经典 PPO（带 critic） | `adv_estimator=gae`，自动启用 critic；`rollout.n` 可回到 1 |
+| 加 KL 约束 | `actor.use_kl_loss=true`（GRPO 常用）或 `algorithm.use_kl_in_reward=true`；此时会实例化 ref |
+| 用模型奖励 | `reward.reward_model.enable=true`，配置 `reward.reward_model.*` |
+| 回到重算 old_logprob | `algorithm.rollout_correction.bypass_mode=false` |
+
+### 17.6 一句话自检
+
+看启动命令里这四项就能判断在跑什么：
+
+```
+adv_estimator        → 组相对(grpo) 还是 critic(gae)
+policy_loss.loss_mode→ 序列级(gspo) 还是 token 级(vanilla)
+bypass_mode          → 是否重算 old_logprob
+use_kl_loss / use_kl_in_reward → 是否有 reference 模型
+```
+
+四项按 deepswe 默认取值，就是"GRPO 优势 + GSPO 损失 + 两策略 + 无 reference"。
+
+---
+
+## 18. 相关文件索引
 
 | 文件 | 作用 |
 |---|---|
