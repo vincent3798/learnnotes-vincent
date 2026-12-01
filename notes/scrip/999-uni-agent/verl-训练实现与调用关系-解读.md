@@ -133,6 +133,17 @@ sequenceDiagram
 def main(config): ...
 ```
 
+**先厘清一个容易混淆的点**：`config_name="ppo_trainer"` 只决定 Hydra 加载哪个**配置根文件**（`verl/verl/trainer/config/ppo_trainer.yaml`），它**不决定训练器类型**。真正决定训练器的是这个 YAML 里的两个键：
+
+| 配置项 | 默认值 | 作用 |
+|---|---|---|
+| `trainer.use_v1` | `true`（`verl/verl/trainer/config/ppo_trainer.yaml:232`） | 选 `TaskRunnerV1` 还是 v0 的 `TaskRunner` |
+| `trainer.v1.trainer_mode` | `sync`（`verl/verl/trainer/config/ppo_trainer.yaml:238`） | 注册表键，决定 `get_trainer_cls()` 返回哪个训练器类 |
+
+所以在**没有任何 override** 的情况下：入口加载 `verl/verl/trainer/config/ppo_trainer.yaml` → `use_v1=true` → `trainer_mode=sync` → 构造 `PPOTrainerSync`（`verl/verl/trainer/ppo/v1/trainer_sync.py:24`）。**"默认跑 sync"是配置里的默认值，不是 `config_name` 的语义。**
+
+要切异步，改的是 `trainer.v1.trainer_mode=colocate_async|separate_async`（deepswe 配方就是这样覆盖的），而不是换 `config_name`；`config_name` 只会换成另一个配置根文件（如 `verl/verl/trainer/config/ppo_megatron_trainer.yaml`）。
+
 `main()` 做三件事（`verl/verl/trainer/main_ppo.py:170-196`）：
 
 ```python
@@ -155,7 +166,7 @@ ray.get(runner.run.remote(config))
 `TaskRunnerV1.run()`（`verl/verl/trainer/main_ppo.py:137-167`）：
 
 ```python
-trainer_cls = get_trainer_cls(config.trainer.v1.trainer_mode)   # ① sync / colocate_async / separate_async
+trainer_cls = get_trainer_cls(config.trainer.v1.trainer_mode)   # ① 默认 sync（verl/verl/trainer/config/ppo_trainer.yaml:238）；可选 colocate_async / separate_async
 config.transfer_queue.enable = True                              # ② 强制开启 TQ
 tq.init(config.transfer_queue)                                   # ③ 初始化 KV 存储
 self.trainer = trainer_cls(config=config)                        # ④ 仅构造 Python 对象
