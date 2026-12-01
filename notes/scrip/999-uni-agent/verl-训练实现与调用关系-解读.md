@@ -2,10 +2,12 @@
 
 > 分析对象：`E:\learnnotes-vincent\notes\scrip\999-uni-agent\uni-agent-main\verl\verl\trainer\`（本地快照）
 > 核对时间：2026-12-01；所有行号均基于本地快照
-> 姊妹篇：《verl-main_ppo-解读.md》（入口与配置）、《verl-PPO训练过程-解读.md》（算法流程）
+> **路径约定**：全文所有 `verl/verl/...` 均相对项目根目录 `uni-agent-main/`，即完整路径为
+> `E:\learnnotes-vincent\notes\scrip\999-uni-agent\uni-agent-main\verl\verl\...`
+> 姊妹篇（与本文件同目录）：《verl-main_ppo-解读.md》（入口与配置）、《verl-PPO训练过程-解读.md》（算法流程）
 >
 > 本文回答四个问题：
-> 1. `main_ppo.py` 怎么把训练"跑起来"？
+> 1. `verl/verl/trainer/main_ppo.py` 怎么把训练"跑起来"？
 > 2. 四个模型在代码里分别是什么类、怎么构造、提供哪些方法？
 > 3. 奖励、优势函数、损失数据分别在哪里算、长什么样？
 > 4. 梯度、反向传播、参数更新、权重同步是怎么落到 GPU 上的？
@@ -59,7 +61,7 @@ flowchart TB
 
 三个关键事实：
 
-1. **训练代码只在 `PPOTrainer`（driver）和 Ray Worker 里运行**，`main_ppo.py` 不参与任何张量计算。
+1. **训练代码只在 `PPOTrainer`（driver）和 Ray Worker 里运行**，`verl/verl/trainer/main_ppo.py` 不参与任何张量计算。
 2. **actor、ref、critic 在同一批 training worker 进程里**（每个 GPU 一个 Ray worker）；rollout 是**同卡的独立 server 进程**（vLLM/SGLang），通过 HTTP 提供服务。
 3. **奖励和采样可以发生在 driver 之外**：agent loop worker 在 rollout 期间直接调 reward worker 打分，结果写进 TransferQueue，driver 训练时只读。
 
@@ -110,7 +112,7 @@ sequenceDiagram
 
 > 说明：下面表格里的 "worker 方法" 在物理上可能落在同一个 Ray 进程（`WorkerDict` 把 actor/ref/critic 合在一起），但 driver 侧是按角色子控制器分别调用的。
 
-| 阶段 | driver 方法（`trainer_base.py`） | worker 方法 | engine 方法 |
+| 阶段 | driver 方法（`verl/verl/trainer/ppo/v1/trainer_base.py`） | worker 方法 | engine 方法 |
 |---|---|---|---|
 | old_log_prob | `_compute_old_log_prob` (1634) | `ActorRolloutRefWorker.compute_log_prob` (710) | `TrainingWorker.infer_batch` (399) → `BaseEngine.infer_batch` → `FSDPEngine.forward_backward_batch` (728) |
 | ref_log_prob | `_compute_ref_log_prob` (1695) | `compute_ref_log_prob` (703) | 同上（`self.ref`） |
@@ -126,12 +128,12 @@ sequenceDiagram
 ### 1.1 三行核心代码
 
 ```python
-# main_ppo.py
+# verl/verl/trainer/main_ppo.py
 @hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
 def main(config): ...
 ```
 
-`main()` 做三件事（`main_ppo.py:170-196`）：
+`main()` 做三件事（`verl/verl/trainer/main_ppo.py:170-196`）：
 
 ```python
 auto_set_device(config)                 # NPU 自动切 device
@@ -150,7 +152,7 @@ ray.get(runner.run.remote(config))
 
 ### 1.2 TaskRunnerV1 的六步
 
-`TaskRunnerV1.run()`（`main_ppo.py:137-167`）：
+`TaskRunnerV1.run()`（`verl/verl/trainer/main_ppo.py:137-167`）：
 
 ```python
 trainer_cls = get_trainer_cls(config.trainer.v1.trainer_mode)   # ① sync / colocate_async / separate_async
@@ -164,7 +166,7 @@ self.trainer.fit(self.agent_loop_manager)                        # ⑦ 训练循
 
 **④ 和 ⑤ 的区分很重要**：
 
-- `PPOTrainer.__init__`（`trainer_base.py:120-137`）只做纯 Python 的事：读开关（`need_critic` / `need_reference_policy`）、建 `ReplayBuffer`（V1 用 `ReplayBuffer`，异步用 `ReplayBufferAsync`）、建指标累加器。不碰 Ray、不碰 GPU。
+- `PPOTrainer.__init__`（`verl/verl/trainer/ppo/v1/trainer_base.py:120-137`）只做纯 Python 的事：读开关（`need_critic` / `need_reference_policy`）、建 `ReplayBuffer`（V1 用 `ReplayBuffer`，异步用 `ReplayBufferAsync`）、建指标累加器。不碰 Ray、不碰 GPU。
 - `PPOTrainer.init()` = `_setup()` + `on_init_end()`（214-224），`_setup` 才是重活（226-394），下一节展开。
 
 ---
@@ -183,14 +185,14 @@ self.trainer.fit(self.agent_loop_manager)                        # ⑦ 训练循
 
 关键代码位置：
 
-- `ActorRolloutRefWorker`：`workers/engine_workers.py:453`
-- `TrainingWorker`：`workers/engine_workers.py:78`
-- `EngineRegistry.new`：`workers/engine/base.py:339`（按 `model_type + backend` 选引擎）
-- FSDP 引擎注册：`workers/engine/fsdp/transformer_impl.py:1153`（language_model）、`:1615`（value_model）
+- `ActorRolloutRefWorker`：`verl/verl/workers/engine_workers.py:453`
+- `TrainingWorker`：`verl/verl/workers/engine_workers.py:78`
+- `EngineRegistry.new`：`verl/verl/workers/engine/base.py:339`（按 `model_type + backend` 选引擎）
+- FSDP 引擎注册：`verl/verl/workers/engine/fsdp/transformer_impl.py:1153`（language_model）、`:1615`（value_model）
 
 ### 2.2 资源池：谁是同一个 worker，谁单独起
 
-`_init_resource_pool_mgr`（`trainer_base.py:788-848`）决定角色到 worker/资源池的映射：
+`_init_resource_pool_mgr`（`verl/verl/trainer/ppo/v1/trainer_base.py:788-848`）决定角色到 worker/资源池的映射：
 
 ```python
 role = ActorRolloutRef if need_reference_policy and not ref_in_actor else ActorRollout
@@ -208,12 +210,12 @@ mapping[Role.RewardModel] = "reward_pool" if enable_resource_pool else "global_p
 三个要点：
 
 1. **actor + rollout + ref 共用一个 worker group**：每个 GPU 上一个 `ActorRolloutRefWorker` 进程，里面同时持有 actor 引擎、ref 引擎（若需要）和 rollout server 的适配器。这就是 `actor_rollout_ref` 命名的由来。
-2. **critic 是独立的 worker 类，但默认与 actor 共池**：两者都映射到 `global_pool`，`_setup` 里 `create_colocated_worker_cls(class_dict)`（`trainer_base.py:306-317`，实现见 `single_controller/ray/base.py:1012`）把它们合成一个 `WorkerDict`，每个 GPU 的一个 Ray worker 进程里同时持有 actor 引擎、ref 引擎和 critic 引擎。driver 侧拿到的是按角色切分的子控制器（`all_wg["actor_rollout"]`、`all_wg["critic"]`），调用时只路由给对应子对象。
-3. **奖励模型永不注册为训练 worker**：只保留资源池映射，真正的模型由 `RewardModelManager` 以推理 server 的形式拉起（`experimental/reward_loop/reward_model.py:27`）。
+2. **critic 是独立的 worker 类，但默认与 actor 共池**：两者都映射到 `global_pool`，`_setup` 里 `create_colocated_worker_cls(class_dict)`（`verl/verl/trainer/ppo/v1/trainer_base.py:306-317`，实现见 `verl/verl/single_controller/ray/base.py:1012`）把它们合成一个 `WorkerDict`，每个 GPU 的一个 Ray worker 进程里同时持有 actor 引擎、ref 引擎和 critic 引擎。driver 侧拿到的是按角色切分的子控制器（`all_wg["actor_rollout"]`、`all_wg["critic"]`），调用时只路由给对应子对象。
+3. **奖励模型永不注册为训练 worker**：只保留资源池映射，真正的模型由 `RewardModelManager` 以推理 server 的形式拉起（`verl/verl/experimental/reward_loop/reward_model.py:27`）。
 
 ### 2.3 Actor：从配置到 FSDP 引擎
 
-**构造链**（`trainer_base.py:240-253, 327-330`；`engine_workers.py:596-654`）：
+**构造链**（`verl/verl/trainer/ppo/v1/trainer_base.py:240-253, 327-330`；`verl/verl/workers/engine_workers.py:596-654`）：
 
 ```
 config.actor_rollout_ref.actor (DictConfig)     # engine / optim / checkpoint / loss 超参
@@ -226,7 +228,7 @@ config.actor_rollout_ref.model (DictConfig)     # HF 模型与 tokenizer
                            └─ initialize() → _build_model_optimizer()
 ```
 
-`TrainingWorker.__init__`（`engine_workers.py:85-158`）里：
+`TrainingWorker.__init__`（`verl/verl/workers/engine_workers.py:85-158`）里：
 
 ```python
 initialize_global_process_group_ray()       # 建分布式进程组
@@ -236,7 +238,7 @@ self.engine = EngineRegistry.new(
     model_config=..., engine_config=..., optimizer_config=..., checkpoint_config=...)
 ```
 
-`FSDPEngine.initialize()`（`transformer_impl.py:207-238`）→ `_build_model_optimizer()`（592-631）：
+`FSDPEngine.initialize()`（`verl/verl/workers/engine/fsdp/transformer_impl.py:207-238`）→ `_build_model_optimizer()`（592-631）：
 
 ```python
 module = self._build_module()                 # HF AutoModel/AutoModelForCausalLM
@@ -261,7 +263,7 @@ FSDP 包装细节（389-500）：
 
 | 方法 | 位置 | 作用 |
 |---|---|---|
-| `init_model()` | `engine_workers.py:544` | 构造 `self.ref` / `self.actor` / `self.rollout` |
+| `init_model()` | `verl/verl/workers/engine_workers.py:544` | 构造 `self.ref` / `self.actor` / `self.rollout` |
 | `set_loss_fn(ppo_loss)` | 535 | 把 loss 函数注入 `self.actor` |
 | `compute_log_prob(data)` | 710 | `self.actor.infer_batch`，`compute_loss=False` |
 | `update_actor(data)` | 720 | `self.actor.train_mini_batch` |
@@ -285,17 +287,17 @@ if "ref" in self.role:
     self.ref.reset()
 ```
 
-配置里 `dp_ref.yaml` 写死 `fsdp_config.forward_only: True`，因此：
+配置里 `verl/verl/trainer/config/ref/dp_ref.yaml` 写死 `fsdp_config.forward_only: True`，因此：
 
 - 不建 optimizer / lr_scheduler（`_build_model_optimizer` 620-627）；
 - FSDP 包装时开 **CPU offload**，参数大部分时间待在 CPU，只在 `compute_ref_log_prob` 时上卡；
 - 与 actor 共享同一份 `model_config`（权重不共享，是独立副本），但 ref 永远冻结。
 
-`ref_in_actor`（LoRA 场景）时，**不创建 `self.ref`**：`trainer_base.py:338-339` 直接把 `ref_policy_wg = actor_rollout_wg`，前向时传 `no_lora_adapter=True`（`engine_workers.py:404, 426`），等价于"关掉 adapter 的 actor"。
+`ref_in_actor`（LoRA 场景）时，**不创建 `self.ref`**：`verl/verl/trainer/ppo/v1/trainer_base.py:338-339` 直接把 `ref_policy_wg = actor_rollout_wg`，前向时传 `no_lora_adapter=True`（`verl/verl/workers/engine_workers.py:404, 426`），等价于"关掉 adapter 的 actor"。
 
 ### 2.5 Critic：另一个模型类型的引擎
 
-构造（`trainer_base.py:264-287`）：
+构造（`verl/verl/trainer/ppo/v1/trainer_base.py:264-287`）：
 
 ```python
 critic_cfg: CriticConfig = omega_conf_to_dataclass(self.config.critic)
@@ -316,13 +318,13 @@ self.critic_wg.reset()                                  # engine.initialize()
 self.critic_wg.set_loss_fn(partial(value_loss, config=critic_cfg))
 ```
 
-**模型结构**：critic 用同一个基座模型，但把 LM head 换成 1 维 value head。HF 侧通常加载成 `AutoModelForTokenClassification(num_labels=1)`（代码注释提到 Qwen3ForTokenClassification，`transformer_impl.py:1633`），`FSDPEngineWithValueHead.prepare_model_outputs` 取 `output.logits.squeeze(-1)` 作为每个 token 的 value。
+**模型结构**：critic 用同一个基座模型，但把 LM head 换成 1 维 value head。HF 侧通常加载成 `AutoModelForTokenClassification(num_labels=1)`（代码注释提到 Qwen3ForTokenClassification，`verl/verl/workers/engine/fsdp/transformer_impl.py:1633`），`FSDPEngineWithValueHead.prepare_model_outputs` 取 `output.logits.squeeze(-1)` 作为每个 token 的 value。
 
 `infer_batch` 和 `train_mini_batch` 与 actor 完全同构，只是 loss 换成 `value_loss`。
 
 ### 2.6 Reward model：不是训练 worker，是推理 server
 
-`RewardLoopManager.__init__`（`experimental/reward_loop/reward_loop.py:279-310`）：
+`RewardLoopManager.__init__`（`verl/verl/experimental/reward_loop/reward_loop.py:279-310`）：
 
 ```python
 if self.config.reward.reward_model.enable:
@@ -332,13 +334,13 @@ self.reward_loop_workers_class = ray.remote(RewardLoopWorker)
 self._init_reward_loop_workers()          # 纯 CPU actor，按节点轮询分布
 ```
 
-`RewardModelManager`（`reward_model.py:27`）：
+`RewardModelManager`（`verl/verl/experimental/reward_loop/reward_model.py:27`）：
 
 - 用**和 rollout 相同的 replica 类**（`get_rollout_replica_class(rollout_config.name)`，70 行）拉起 vLLM/SGLang server；
 - 模型路径是 `reward.reward_model.model_path`，任务类型是 **discriminative / pooling**（不是生成）；
 - 起一个 router/load balancer，worker 通过 HTTP 访问。
 
-`RewardLoopWorker.compute_score_disrm`（`reward_loop.py:231-270`）：
+`RewardLoopWorker.compute_score_disrm`（`verl/verl/experimental/reward_loop/reward_loop.py:231-270`）：
 
 ```python
 if engine_name == "vllm":
@@ -353,7 +355,7 @@ elif engine_name == "sglang":
 
 ### 2.7 Rollout：同一份权重的推理副本
 
-`LLMServerManager`（`workers/rollout/llm_server.py:364`）负责：
+`LLMServerManager`（`verl/verl/workers/rollout/llm_server.py:364`）负责：
 
 - 计算副本数：`world_size // (tp * dp * pp)`（434-470）；
 - 为每个副本创建 `RolloutReplica`（vLLM/SGLang/TRT-LLM，389 行 `get_rollout_replica_class`）；
@@ -364,7 +366,7 @@ elif engine_name == "sglang":
 
 ### 2.8 Teacher（可选第五个）
 
-`distillation` 启用时，`MultiTeacherModelManager` 起教师推理 server，`AgentLoopWorker._compute_teacher_logprobs` 在采样时取 top-k logprob（`agent_loop.py:1048-1072`），loss 换成 `distillation_ppo_loss`（`engine_workers.py:643-646`）。默认关闭。
+`distillation` 启用时，`MultiTeacherModelManager` 起教师推理 server，`AgentLoopWorker._compute_teacher_logprobs` 在采样时取 top-k logprob（`verl/verl/experimental/agent_loop/agent_loop.py:1048-1072`），loss 换成 `distillation_ppo_loss`（`verl/verl/workers/engine_workers.py:643-646`）。默认关闭。
 
 ---
 
@@ -376,9 +378,9 @@ elif engine_name == "sglang":
 |---|---|---|---|
 | 规则 / 自定义函数 | `reward.reward_model.enable=false`，或提供 `reward.custom_reward_function` | `RewardLoopWorker`（采样期间，并行于 rollout） | `reward_score` + `reward_extra_info` |
 | 判别式模型（disrm） | `reward.reward_model.enable=true` 且 `enable_resource_pool=true` | 同上，但 worker 内部 HTTP 调 RM server | 同上 |
-| 同卡奖励模型 | `enable=true` 且 `enable_resource_pool=false` | **训练 step 内**，driver 调 `_compute_reward_colocate`（`trainer_base.py:1529`） | `rm_scores` 写回 TQ |
+| 同卡奖励模型 | `enable=true` 且 `enable_resource_pool=false` | **训练 step 内**，driver 调 `_compute_reward_colocate`（`verl/verl/trainer/ppo/v1/trainer_base.py:1529`） | `rm_scores` 写回 TQ |
 
-`reward_loop_worker_handles` 的语义（`reward_loop.py:312-322`）：
+`reward_loop_worker_handles` 的语义（`verl/verl/experimental/reward_loop/reward_loop.py:312-322`）：
 
 ```python
 if not reward_model.enable or reward_model.enable_resource_pool:
@@ -386,7 +388,7 @@ if not reward_model.enable or reward_model.enable_resource_pool:
 return None                             # 同卡 RM，必须等采样完、rollout 睡下后再算
 ```
 
-这也决定了 agent loop 里 `enable_async_reward = self.reward_loop_worker_handles is not None`（`agent_loop.py:986`）。
+这也决定了 agent loop 里 `enable_async_reward = self.reward_loop_worker_handles is not None`（`verl/verl/experimental/agent_loop/agent_loop.py:986`）。
 
 ### 3.2 规则奖励的完整时序
 
@@ -411,22 +413,22 @@ sequenceDiagram
 
 代码：
 
-- `agent_loop.py:984-1046`：`_compute_score` 只给 `outputs[-1]` 打分，其余 output 复用同一个分数（`agent_loop_tq.py:175-178` 广播）；
-- `naive.py:34-99`：解码 → 调 `compute_score` → 兼容同步/异步函数（`inspect.iscoroutinefunction`）→ 返回 score 与额外信息；
-- `reward_loop.py:138-155`：`compute_score_batch` 对 batch 内每条 `asyncio.create_task` 并发。
+- `verl/verl/experimental/agent_loop/agent_loop.py:984-1046`：`_compute_score` 只给 `outputs[-1]` 打分，其余 output 复用同一个分数（`verl/verl/trainer/ppo/v1/agent_loop_tq.py:175-178` 广播）；
+- `verl/verl/experimental/reward_loop/reward_manager/naive.py:34-99`：解码 → 调 `compute_score` → 兼容同步/异步函数（`inspect.iscoroutinefunction`）→ 返回 score 与额外信息；
+- `verl/verl/experimental/reward_loop/reward_loop.py:138-155`：`compute_score_batch` 对 batch 内每条 `asyncio.create_task` 并发。
 
 ### 3.3 `rm_scores` 长什么样
 
 两处组装，语义一致但实现不同：
 
-**agent loop 路径**（`agent_loop.py:143-148`，`AgentLoopOutput.as_dict`）：
+**agent loop 路径**（`verl/verl/experimental/agent_loop/agent_loop.py:143-148`，`AgentLoopOutput.as_dict`）：
 
 ```python
 rm_scores = torch.zeros_like(output["response_mask"], dtype=torch.float32)
 rm_scores[-1] = reward_score        # 只放在最后一个 response token 上
 ```
 
-**driver 侧组装**（`reward_manager/base.py:61-82`，`assemble_rm_scores`）：
+**driver 侧组装**（`verl/verl/experimental/reward_loop/reward_manager/base.py:61-82`，`assemble_rm_scores`）：
 
 ```python
 valid_response_length = attention_mask[:, prompt_length:].sum(dim=1)
@@ -440,7 +442,7 @@ rm_scores[arange, valid_response_length - 1] = scores   # 放在最后一个有�
 
 ### 3.4 写回 TQ
 
-`AgentLoopWorkerTQ._agent_loop_postprocess`（`agent_loop_tq.py:153-230`）：
+`AgentLoopWorkerTQ._agent_loop_postprocess`（`verl/verl/trainer/ppo/v1/agent_loop_tq.py:153-230`）：
 
 ```python
 field = output.as_dict()                 # 含 rm_scores / rollout_log_probs / response_mask
@@ -457,8 +459,8 @@ tq.async_kv_batch_put(keys=f"{uid}_{session_id}_{i}", fields=..., tags=...)
 
 `reward_extra_info`（如 `acc`、`passed_tests`、`num_turns`）不参与梯度，只用于：
 
-- DAPO 组过滤（`algorithm.filter_groups.metric`，`_resolve_filter_groups_metric`，`trainer_base.py:187-212`）；
-- 日志与验证集统计（`_validate`，`trainer_base.py:1115-1140`）；
+- DAPO 组过滤（`algorithm.filter_groups.metric`，`_resolve_filter_groups_metric`，`verl/verl/trainer/ppo/v1/trainer_base.py:187-212`）；
+- 日志与验证集统计（`_validate`，`verl/verl/trainer/ppo/v1/trainer_base.py:1115-1140`）；
 - `_compute_metrics` 里的分类指标表。
 
 ---
@@ -467,7 +469,7 @@ tq.async_kv_batch_put(keys=f"{uid}_{session_id}_{i}", fields=..., tags=...)
 
 ### 4.1 入口与输入组装
 
-`PPOTrainer._compute_advantage`（`trainer_base.py:1743-1802`）：
+`PPOTrainer._compute_advantage`（`verl/verl/trainer/ppo/v1/trainer_base.py:1743-1802`）：
 
 ```python
 fields = ["uid","response_mask","rm_scores","rollout_log_probs",
@@ -493,7 +495,7 @@ else:
     data.batch["token_level_rewards"] = data.batch["token_level_scores"]
 ```
 
-`apply_kl_penalty`（`ray_trainer.py:78-117`）：
+`apply_kl_penalty`（`verl/verl/trainer/ppo/ray_trainer.py:78-117`）：
 
 ```python
 kld = kl_penalty(old_log_probs, ref_log_prob, kl_penalty) * response_mask
@@ -501,7 +503,7 @@ token_level_rewards = token_level_scores - kl_ctrl.value * kld
 kl_ctrl.update(current_kl=mean(kld), n_steps=batch_size)   # adaptive 时更新 β
 ```
 
-`kl_ctrl` 在 `PPOTrainer.__init__` 建好（127 行）：`fixed` → β 固定；`adaptive` → 按 `target_kl` 调整（`core_algos.py:153-192`）。
+`kl_ctrl` 在 `PPOTrainer.__init__` 建好（127 行）：`fixed` → β 固定；`adaptive` → 按 `target_kl` 调整（`verl/verl/trainer/ppo/core_algos.py:153-192`）。
 
 ### 4.3 rollout correction（可选）
 
@@ -513,15 +515,15 @@ if rollout_correction:
     data, is_metrics = compute_rollout_correction_and_add_to_batch(data, cfg)
 ```
 
-`rollout_corr_helper.py:1013-1067`：
+`verl/verl/trainer/ppo/rollout_corr_helper.py:1013-1067`：
 
 - 用 `old_log_probs / rollout_log_probs` 算 IS 权重（`rollout_is`：token/sequence 级，阈值截断或 IcePop 上下界）；
 - `rollout_rs` 做拒绝采样，直接改写 `response_mask`（被拒 token 不参与训练）；
-- 权重写入 `rollout_is_weights`，在 actor loss 里逐 token 相乘（`core_algos.py:1363-1365`）。
+- 权重写入 `rollout_is_weights`，在 actor loss 里逐 token 相乘（`verl/verl/trainer/ppo/core_algos.py:1363-1365`）。
 
 ### 4.4 GAE（默认估计器）
 
-`core_algos.py:216-263`，逐 token 从后往前：
+`verl/verl/trainer/ppo/core_algos.py:216-263`，逐 token 从后往前：
 
 ```python
 nextvalues = 0; lastgaelam = 0
@@ -543,7 +545,7 @@ advantages = masked_whiten(advantages, response_mask)    # 有效 token 上零�
 
 ### 4.5 GRPO 与多轨迹广播
 
-`ray_trainer.py:235-247` 调 `compute_grpo_outcome_advantage`（`core_algos.py:268-331`）：
+`verl/verl/trainer/ppo/ray_trainer.py:235-247` 调 `compute_grpo_outcome_advantage`（`verl/verl/trainer/ppo/core_algos.py:268-331`）：
 
 ```python
 scores = token_level_rewards.sum(dim=-1)          # 每条轨迹一个标量
@@ -554,7 +556,7 @@ A_i 广播到该轨迹所有 token，再乘 response_mask
 
 分组的 `index` 是 `data.non_tensor_batch["uid"]`（prompt 粒度的 uuid）。
 
-**agent 场景的包装层** `compute_advantage_for_multi_trajectories`（`v1/utils.py:148-217`）：
+**agent 场景的包装层** `compute_advantage_for_multi_trajectories`（`verl/verl/trainer/ppo/v1/utils.py:148-217`）：
 
 ```python
 # 1) 每个 {uid}_{session_id} 只取 index 最大的 output 参与组统计
@@ -580,7 +582,7 @@ if rollout_correction: output["rollout_is_weights"] = ...
 tq.kv_batch_put(keys=batch.keys, partition_id=..., fields=output)
 ```
 
-`_compute_advantage` 里用 `response_to_nested(...)` 把 padded 张量转回 nested 再写（`trainer_base.py:1795-1800`）。
+`_compute_advantage` 里用 `response_to_nested(...)` 把 padded 张量转回 nested 再写（`verl/verl/trainer/ppo/v1/trainer_base.py:1795-1800`）。
 
 ---
 
@@ -588,12 +590,12 @@ tq.kv_batch_put(keys=batch.keys, partition_id=..., fields=output)
 
 ### 5.1 actor 的数据视图
 
-`TrainingWorker.train_mini_batch`（`engine_workers.py:244-340`）接到的是一个 `TensorDict`，其中：
+`TrainingWorker.train_mini_batch`（`verl/verl/workers/engine_workers.py:244-340`）接到的是一个 `TensorDict`，其中：
 
 - `input_ids / position_ids / responses / response_mask` 等以 **nested** 形式存在（`pad_mode=NO_PADDING`）；
 - `advantages / old_log_probs / ref_log_prob / rollout_is_weights` 也在同一 TensorDict 里，由 driver 经 dispatch 切成各 rank 的切片。
 
-`ppo_loss`（`workers/utils/losses.py:57-155`）做的第一件事就是**选字段并转 padded**：
+`ppo_loss`（`verl/verl/workers/utils/losses.py:57-155`）做的第一件事就是**选字段并转 padded**：
 
 ```python
 fields = ["response_mask", "old_log_probs", "advantages"]
@@ -625,7 +627,7 @@ if config.use_kl_loss:
 
 #### ① pg_loss
 
-由 `config.policy_loss.loss_mode` 分派（`get_policy_loss_fn`，`core_algos.py:70`）：
+由 `config.policy_loss.loss_mode` 分派（`get_policy_loss_fn`，`verl/verl/trainer/ppo/core_algos.py:70`）：
 
 **vanilla**（1286-1376）：
 
@@ -658,7 +660,7 @@ entropy_loss = agg_loss(entropy, response_mask, loss_agg_mode, ...)
 policy_loss -= entropy_coeff * entropy_loss
 ```
 
-`entropy` 由引擎在 `prepare_model_outputs` 里算（`transformer_impl.py:1415-1427`），可走 `entropy_from_logits` 或 chunked 版本，支持 `torch.compile`。
+`entropy` 由引擎在 `prepare_model_outputs` 里算（`verl/verl/workers/engine/fsdp/transformer_impl.py:1415-1427`），可走 `entropy_from_logits` 或 chunked 版本，支持 `torch.compile`。
 
 #### ③ KL loss
 
@@ -670,13 +672,13 @@ policy_loss += kl_loss_coef * kl_loss
 
 ### 5.3 聚合：`agg_loss` 的并行不变性
 
-`core_algos.py:1140-1206`。默认 `token-mean`：
+`verl/verl/trainer/ppo/core_algos.py:1140-1206`。默认 `token-mean`：
 
 ```python
 loss = masked_sum(loss_mat, loss_mask) / batch_num_tokens * dp_size
 ```
 
-其中 `batch_num_tokens` 是**全局有效 token 数**：`FSDPEngine.forward_backward_batch` 在切 micro-batch 之前就通过 DP group 的 `all_reduce(SUM)` 算好并注入 `data`（`transformer_impl.py:733-739`）。因此：
+其中 `batch_num_tokens` 是**全局有效 token 数**：`FSDPEngine.forward_backward_batch` 在切 micro-batch 之前就通过 DP group 的 `all_reduce(SUM)` 算好并注入 `data`（`verl/verl/workers/engine/fsdp/transformer_impl.py:733-739`）。因此：
 
 - 每个 rank 只用自己的局部 token 数做分子；
 - 分母统一为全局 token 数；
@@ -686,7 +688,7 @@ loss = masked_sum(loss_mat, loss_mask) / batch_num_tokens * dp_size
 
 ### 5.4 critic 的 value loss
 
-`losses.py:158-216` → `core_algos.py:2125-2185`：
+`verl/verl/workers/utils/losses.py:158-216` → `verl/verl/trainer/ppo/core_algos.py:2125-2185`：
 
 ```python
 vpred_clipped = clip(vpreds, values - cliprange_value, values + cliprange_value)
@@ -704,27 +706,27 @@ vf_loss = 0.5 * agg_loss(max(loss1, loss2), response_mask, ...)
 ### 6.1 调用链
 
 ```
-PPOTrainer._update_actor                    (trainer_base.py:1827)
-  └─ actor_rollout_wg.update_actor(batch)   (engine_workers.py:720)
-       └─ self.actor.train_mini_batch(batch)   (engine_workers.py:244)
-            └─ self.train_batch(mini_batch)    (engine_workers.py:344)
-                 └─ engine.train_batch(data, loss_function=self.loss_fn)   (base.py:113)
+PPOTrainer._update_actor                    (verl/verl/trainer/ppo/v1/trainer_base.py:1827)
+  └─ actor_rollout_wg.update_actor(batch)   (verl/verl/workers/engine_workers.py:720)
+       └─ self.actor.train_mini_batch(batch)   (verl/verl/workers/engine_workers.py:244)
+            └─ self.train_batch(mini_batch)    (verl/verl/workers/engine_workers.py:344)
+                 └─ engine.train_batch(data, loss_function=self.loss_fn)   (verl/verl/workers/engine/base.py:113)
                       ├─ optimizer_zero_grad()
-                      ├─ forward_backward_batch(...)      (fsdp/transformer_impl.py:728)
+                      ├─ forward_backward_batch(...)      (verl/verl/workers/engine/fsdp/transformer_impl.py:728)
                       │    ├─ 计算全局 batch_num_tokens（DP all_reduce）
                       │    ├─ prepare_micro_batches(...)
                       │    └─ for micro_batch: forward_step → loss.backward()
-                      └─ optimizer_step()                 (fsdp/transformer_impl.py:792)
+                      └─ optimizer_step()                 (verl/verl/workers/engine/fsdp/transformer_impl.py:792)
 ```
 
 ### 6.2 micro-batch 的切分
 
-`prepare_micro_batches`（`workers/engine/utils.py:92`）按两种模式切：
+`prepare_micro_batches`（`verl/verl/workers/engine/utils.py:92`）按两种模式切：
 
 - `use_dynamic_bsz=true`：按 **token 数**装箱，`max_token_len_per_gpu` 是每卡上限；
 - `use_dynamic_bsz=false`：按 **样本数**切，`micro_batch_size_per_gpu` 固定。
 
-`BaseEngine.train_batch`（`base.py:113-132`）：
+`BaseEngine.train_batch`（`verl/verl/workers/engine/base.py:113-132`）：
 
 ```python
 maybe_fix_3d_position_ids(data)
@@ -736,7 +738,7 @@ outputs["metrics"]["grad_norm"] = grad_norm
 
 ### 6.3 前向：一次 micro-batch 里发生什么
 
-`FSDPEngineWithLMHead.forward_step`（`transformer_impl.py:1570-1612`）：
+`FSDPEngineWithLMHead.forward_step`（`verl/verl/workers/engine/fsdp/transformer_impl.py:1570-1612`）：
 
 ```python
 micro_batch = micro_batch.to(device)
@@ -826,7 +828,7 @@ update_lr_scheduler = (batch_idx == total_num_iterations - 1)
 if update_lr_scheduler: lr = self.engine.lr_scheduler_step()
 ```
 
-即**每个 `_step_once` 只推进一次 LR**，与 `optim.total_training_steps = total_training_steps × parameter_sync_step` 对齐（`trainer_base.py:774-784`）。
+即**每个 `_step_once` 只推进一次 LR**，与 `optim.total_training_steps = total_training_steps × parameter_sync_step` 对齐（`verl/verl/trainer/ppo/v1/trainer_base.py:774-784`）。
 
 ### 6.6 mini-batch 的构造与 shuffle
 
@@ -841,18 +843,18 @@ for batch_idx, mini_batch_td in enumerate(dataloader):
     actor_output = self.train_batch(mini_batch_td)
 ```
 
-`make_iterator`（`utils/tensordict_utils.py:559-612`）用 `DataLoader` 对**索引**做采样（seed 含 dp_rank，保证各 rank 顺序不同但可复现），再 `index_select_tensor_dict` 取出切片的 nested TensorDict。
+`make_iterator`（`verl/verl/utils/tensordict_utils.py:559-612`）用 `DataLoader` 对**索引**做采样（seed 含 dp_rank，保证各 rank 顺序不同但可复现），再 `index_select_tensor_dict` 取出切片的 nested TensorDict。
 
 ### 6.7 指标回传
 
-`TrainingWorker._postprocess_output`（`engine_workers.py:182-241`）：
+`TrainingWorker._postprocess_output`（`verl/verl/workers/engine_workers.py:182-241`）：
 
 - loss 在 DP group 上 `all_reduce(AVG)`；
 - 其他指标 `allgather_dict_into_dict`；
 - 附 `perf/max_memory_allocated_gb`、`mfu`（用 `FlopsCounter` 估算）；
 - 只让 `is_mp_src_rank_with_outputs()` 的 rank 返回，避免重复聚合。
 
-driver 侧 `reduce_metrics` 后并入全局 `metrics`（`trainer_base.py:1820-1823, 1864-1868`）。
+driver 侧 `reduce_metrics` 后并入全局 `metrics`（`verl/verl/trainer/ppo/v1/trainer_base.py:1820-1823, 1864-1868`）。
 
 ---
 
@@ -860,7 +862,7 @@ driver 侧 `reduce_metrics` 后并入全局 `metrics`（`trainer_base.py:1820-18
 
 ### 7.1 两种模式
 
-`CheckpointEngineManager.update_weights`（`checkpoint_engine/base.py:509-562`）：
+`CheckpointEngineManager.update_weights`（`verl/verl/checkpoint_engine/base.py:509-562`）：
 
 ```python
 if self.backend == "naive":
@@ -874,7 +876,7 @@ if self.backend == "naive":
 
 ### 7.2 naive 路径细节
 
-`ActorRolloutRefWorker.update_weights`（`engine_workers.py:734-833`）：
+`ActorRolloutRefWorker.update_weights`（`verl/verl/workers/engine_workers.py:734-833`）：
 
 ```python
 # 1. rollout 先 resume weights（sleep 时被 unmap）
@@ -896,7 +898,7 @@ await asyncio.to_thread(torch.distributed.barrier)
 await self.rollout.resume(tags=["kv_cache"])
 ```
 
-`get_per_tensor_param`（`transformer_impl.py:981-1066`）从 FSDP 的 `state_dict()` 导出，转换 HF key 名，按张量逐个产出，避免一次性物化整模型。
+`get_per_tensor_param`（`verl/verl/workers/engine/fsdp/transformer_impl.py:981-1066`）从 FSDP 的 `state_dict()` 导出，转换 HF key 名，按张量逐个产出，避免一次性物化整模型。
 
 ### 7.3 异步路径细节
 
@@ -914,9 +916,9 @@ await self.rollout.resume(tags=["kv_cache"])
 
 | trainer mode | 调用点 | 行为 |
 |---|---|---|
-| sync | `on_step_end`（`trainer_sync.py:35`） | 每步更新 |
-| colocate_async | `on_step_end` + `resume_generation_replicas`（`trainer_colocate_async.py:37-42`） | 每步更新后恢复生成 |
-| separate_async | `on_step_end`（`trainer_separate_async.py:387-400`） | 更新 standalone rollout；hybrid 借卡时还要经过 `switch_to_rollout` |
+| sync | `on_step_end`（`verl/verl/trainer/ppo/v1/trainer_sync.py:35`） | 每步更新 |
+| colocate_async | `on_step_end` + `resume_generation_replicas`（`verl/verl/trainer/ppo/v1/trainer_colocate_async.py:37-42`） | 每步更新后恢复生成 |
+| separate_async | `on_step_end`（`verl/verl/trainer/ppo/v1/trainer_separate_async.py:387-400`） | 更新 standalone rollout；hybrid 借卡时还要经过 `switch_to_rollout` |
 
 在更新之前，rollout 用的仍是旧权重——异步训练里这是特性，差距由 `min/max_global_steps` 记录并作为 `training/off_policy/*` 指标上报。
 
@@ -941,22 +943,22 @@ await self.rollout.resume(tags=["kv_cache"])
 
 | 主题 | 文件:行 |
 |---|---|
-| 入口与 TaskRunner | `trainer/main_ppo.py:35, 106-167, 170` |
-| Trainer 构造 / 初始化 / 循环 | `trainer/ppo/v1/trainer_base.py:120, 214, 226, 412, 533, 562` |
-| logprob / values / advantage | `trainer/ppo/v1/trainer_base.py:1634, 1695, 1721, 1743` |
-| actor / critic 更新调度 | `trainer/ppo/v1/trainer_base.py:1804, 1827` |
-| GRPO 多轨迹广播 | `trainer/ppo/v1/utils.py:148-217` |
-| GAE / GRPO / KL / agg_loss | `trainer/ppo/core_algos.py:216, 268, 1140, 1286, 1546, 2125, 2188` |
-| KL in reward / compute_advantage | `trainer/ppo/ray_trainer.py:78, 187` |
-| Worker 容器 | `workers/engine_workers.py:78, 244, 344, 399, 453, 544, 720, 735` |
-| 引擎抽象与训练入口 | `workers/engine/base.py:113, 134, 339` |
-| FSDP 引擎 | `workers/engine/fsdp/transformer_impl.py:106, 207, 389, 592, 696, 728, 792, 1155, 1344, 1570, 1615` |
-| 损失 | `workers/utils/losses.py:57, 158` |
-| 奖励 worker / manager | `experimental/reward_loop/reward_loop.py:93, 273` |
-| 规则奖励 | `experimental/reward_loop/reward_manager/naive.py:34` |
-| rm_scores 组装 | `experimental/reward_loop/reward_manager/base.py:61` |
-| agent loop 打分 | `experimental/agent_loop/agent_loop.py:984` |
-| TQ 写回 | `trainer/ppo/v1/agent_loop_tq.py:153-230` |
-| LLM server 管理 | `workers/rollout/llm_server.py:364, 434` |
-| 权重同步 | `checkpoint_engine/base.py:380-562` |
-| 配置 | `trainer/config/ppo_trainer.yaml`、`actor/actor.yaml`、`critic/critic.yaml`、`ref/dp_ref.yaml`、`rollout/rollout.yaml` |
+| 入口与 TaskRunner | `verl/verl/trainer/main_ppo.py:35, 106-167, 170` |
+| Trainer 构造 / 初始化 / 循环 | `verl/verl/trainer/ppo/v1/trainer_base.py:120, 214, 226, 412, 533, 562` |
+| logprob / values / advantage | `verl/verl/trainer/ppo/v1/trainer_base.py:1634, 1695, 1721, 1743` |
+| actor / critic 更新调度 | `verl/verl/trainer/ppo/v1/trainer_base.py:1804, 1827` |
+| GRPO 多轨迹广播 | `verl/verl/trainer/ppo/v1/utils.py:148-217` |
+| GAE / GRPO / KL / agg_loss | `verl/verl/trainer/ppo/core_algos.py:216, 268, 1140, 1286, 1546, 2125, 2188` |
+| KL in reward / compute_advantage | `verl/verl/trainer/ppo/ray_trainer.py:78, 187` |
+| Worker 容器 | `verl/verl/workers/engine_workers.py:78, 244, 344, 399, 453, 544, 720, 735` |
+| 引擎抽象与训练入口 | `verl/verl/workers/engine/base.py:113, 134, 339` |
+| FSDP 引擎 | `verl/verl/workers/engine/fsdp/transformer_impl.py:106, 207, 389, 592, 696, 728, 792, 1155, 1344, 1570, 1615` |
+| 损失 | `verl/verl/workers/utils/losses.py:57, 158` |
+| 奖励 worker / manager | `verl/verl/experimental/reward_loop/reward_loop.py:93, 273` |
+| 规则奖励 | `verl/verl/experimental/reward_loop/reward_manager/naive.py:34` |
+| rm_scores 组装 | `verl/verl/experimental/reward_loop/reward_manager/base.py:61` |
+| agent loop 打分 | `verl/verl/experimental/agent_loop/agent_loop.py:984` |
+| TQ 写回 | `verl/verl/trainer/ppo/v1/agent_loop_tq.py:153-230` |
+| LLM server 管理 | `verl/verl/workers/rollout/llm_server.py:364, 434` |
+| 权重同步 | `verl/verl/checkpoint_engine/base.py:380-562` |
+| 配置 | `verl/verl/trainer/config/ppo_trainer.yaml`、`verl/verl/trainer/config/actor/actor.yaml`、`verl/verl/trainer/config/critic/critic.yaml`、`verl/verl/trainer/config/ref/dp_ref.yaml`、`verl/verl/trainer/config/rollout/rollout.yaml` |
