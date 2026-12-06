@@ -1,9 +1,10 @@
 # verl 训练实现详解：从 main_ppo 到梯度
 
-> 分析对象：`E:\learnnotes-vincent\notes\scrip\999-uni-agent\uni-agent-main\verl\verl\trainer\`（本地快照）
+> 分析对象：`E:\learnnotes-vincent\notes\scrip\999-uni-agent\verl\verl\trainer\`（本地快照）
 > 核对时间：2026-12-01；所有行号均基于本地快照
-> **路径约定**：全文所有 `verl/verl/...` 均相对项目根目录 `uni-agent-main/`，即完整路径为
-> `E:\learnnotes-vincent\notes\scrip\999-uni-agent\uni-agent-main\verl\verl\...`
+> **路径约定**：全文所有 `verl/verl/...` 均相对学习笔记根目录 `999-uni-agent/`，即完整路径为
+> `E:\learnnotes-vincent\notes\scrip\999-uni-agent\verl\verl\...`
+> （注意：`verl` 仓库与 `uni-agent-main` 是同级目录；`examples/` 位于 `uni-agent-main/` 下。）
 > 姊妹篇（与本文件同目录）：《verl-main_ppo-解读.md》（入口与配置）、《verl-PPO训练过程-解读.md》（算法流程）
 >
 > 本文回答四个问题：
