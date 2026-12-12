@@ -80,19 +80,19 @@ blockquote p, blockquote { text-align: left; }
 视频最后一页把四代公式摆在一起，这是全片的地图：
 
 $$
-\text{REINFORCE:}\quad \nabla_\theta J = \mathbb{E}_{y\sim \pi_\theta}\Big[ R(y)\, \nabla_\theta \log \pi_\theta(y\mid x) \Big]
+\text{REINFORCE:}\quad \nabla_\theta J = \mathbb{E}_{y\sim \pi_\theta}\Big[ R(y)\ \nabla_\theta \log \pi_\theta(y\mid x) \Big]
 $$
 
 $$
-\text{减基线:}\quad \nabla_\theta J = \mathbb{E}\Big[ (R-b)\, \nabla_\theta \log \pi_\theta \Big]
+\text{减基线:}\quad \nabla_\theta J = \mathbb{E}\Big[ (R-b)\ \nabla_\theta \log \pi_\theta \Big]
 $$
 
 $$
-\text{重要性采样:}\quad L(\theta) = \mathbb{E}_{\pi_{\text{old}}}\Big[ r(\theta)\, A \Big]
+\text{重要性采样:}\quad L(\theta) = \mathbb{E}_{\pi_{\text{old}}}\Big[ r(\theta)\ A \Big]
 $$
 
 $$
-\text{clip:}\quad L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\,A,\ \operatorname{clip}(r,\,1-\varepsilon,\,1+\varepsilon)\,A \big) \Big]
+\text{clip:}\quad L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\ A,\ \operatorname{clip}(r,\ 1-\varepsilon,\ 1+\varepsilon)\ A \big) \Big]
 $$
 
 注意：前三行是**梯度**（要往哪走），第四行是**目标函数**（写成 loss 交给框架自动求导）。这两者在本片里是同一件事的两种写法，第 12 节会说明它们怎么对上。
@@ -109,7 +109,7 @@ $$
 
 心算一下：长 + 宽 = 18，宽 = 6，长 = 12，面积 = **72**。
 
-这道题在片中的作用不是考算术，而是**当"判分器"**——模型写出答案，我们只需要知道它写得对不对。后面所有公式里的 $R(y)$，在这道题上就是"判对 = 1，判错 = 0"。
+这道题在片中的作用不是考算术，而是把它当 **"判分器"** ——模型写出答案，我们只需要知道它写得对不对。后面所有公式里的 $R(y)$，在这道题上就是"判对 = 1，判错 = 0"。
 
 ### 4.2 一一对应的翻译表
 
@@ -127,8 +127,8 @@ $$
 **反直觉点 1：模型不是"算"出答案，而是"抽"出答案。**
 模型一个 token 一个 token 地采样，直到写完；同一道题每次写出来的话都可能不一样。所谓训练，就是调整"抽样习惯"，让好答案被抽中的概率变大。
 
-**反直觉点 2：$J$ 不是模型自己算的，是别人打的。**
-从头到尾没有对分数 $R$ 求过导。$R$ 只要是个数就行——可以是判对错的程序，可以是 RLHF 里的打分模型，也可以是人。
+**反直觉点 2： $J$ 不是模型自己算的，是别人打的。**
+从头到尾没有对分数 $R$ 求过导。 $R$ 只要是个数就行——可以是判对错的程序，可以是 RLHF 里的打分模型，也可以是人。
 
 ![R 的三种来源](assets/img/14_r_source.jpg)
 
@@ -143,7 +143,7 @@ $$
 于是这个模型在这道题上的"成绩"就是：
 
 $$
-J(\theta) = \sum_y \pi_\theta(y\mid x)\, R(y)
+J(\theta) = \sum_y \pi_\theta(y\mid x)\ R(y)
 $$
 
 符号逐个看：
@@ -161,7 +161,7 @@ $$
 分数只有 0 和 1，于是：
 
 $$
-J = \sum_{y\ \text{对}} \pi_\theta(y\mid x)\cdot 1 \;+\; \sum_{y\ \text{错}} \pi_\theta(y\mid x)\cdot 0 \;=\; P(\text{写对}) \approx 0.9
+J = \sum_{y\ \text{对}} \pi_\theta(y\mid x)\cdot 1 \ +\ \sum_{y\ \text{错}} \pi_\theta(y\mid x)\cdot 0 \ =\ P(\text{写对}) \approx 0.9
 $$
 
 ![J 就是正确率](assets/img/06_J_value.jpg)
@@ -182,8 +182,8 @@ $$
 
 | 斜率 | 含义 | 该往哪走 |
 | --- | --- | --- |
-| $> 0$ | 调大这个参数，$J$ 会变大 | 继续调大 |
-| $< 0$ | 调大这个参数，$J$ 会变小 | 反向调小 |
+| $\gt\ 0$ | 调大这个参数， $J$ 会变大 | 继续调大 |
+| $\lt\ 0$ | 调大这个参数， $J$ 会变小 | 反向调小 |
 | $\approx 0$ | 到了平顶或山谷 | 停 |
 
 **反直觉点 3：梯度不是"往最高处跳"，只是"指出上坡方向"。** 走多远由学习率决定，这也是后面 PPO 要用 clip 限制每步幅度的原因。
@@ -197,7 +197,7 @@ $$
 ![第一步](assets/img/05_step1.jpg)
 
 $$
-J(\theta) = \sum_y \pi_\theta(y\mid x)\, R(y)
+J(\theta) = \sum_y \pi_\theta(y\mid x)\ R(y)
 $$
 
 ### 第二步：两边对 $\theta$ 求导
@@ -205,15 +205,15 @@ $$
 ![第二步](assets/img/07_step2.jpg)
 
 $$
-\nabla_\theta J = \sum_y \nabla_\theta \Big[ \pi_\theta(y\mid x)\, R(y) \Big]
+\nabla_\theta J = \sum_y \nabla_\theta \Big[ \pi_\theta(y\mid x)\ R(y) \Big]
 $$
 
-这里用了一条高中知识：**先加再求导 = 先求导再加**（求导是线性的），所以梯度符号可以搬进求和号里面。$R(y)$ 不含 $\theta$，是常数，原样保留。
+这里用了一条高中知识：**先加再求导 = 先求导再加**（求导是线性的），所以梯度符号可以搬进求和号里面。 $R(y)$ 不含 $\theta$，是常数，原样保留。
 
 于是：
 
 $$
-\nabla_\theta J = \sum_y R(y)\, \nabla_\theta \pi_\theta(y\mid x)
+\nabla_\theta J = \sum_y R(y)\ \nabla_\theta \pi_\theta(y\mid x)
 $$
 
 到这里就卡住了。下一节说卡在哪。
@@ -245,7 +245,7 @@ $$
 ![期望 = 抽样平均](assets/img/09_expectation.jpg)
 
 $$
-\sum_y \pi_\theta(y\mid x)\,[\cdots] \;=\; \mathbb{E}_{y\sim\pi_\theta}[\cdots] \;\approx\; \frac{1}{N}\sum_{i=1}^{N}[\cdots]
+\sum_y \pi_\theta(y\mid x)\ [\cdots] \ =\ \mathbb{E}_{y\sim\pi_\theta}[\cdots] \ \approx\ \frac{1}{N}\sum_{i=1}^{N}[\cdots]
 $$
 
 - 左边：概率 × 某个量，再加起来 —— 这叫**期望**，也就是平均值；
@@ -260,7 +260,7 @@ $$
 ![手上的式子](assets/img/10_grad_problem.jpg)
 
 $$
-\nabla_\theta J = \sum_y R(y)\, \boldsymbol{\nabla_\theta \pi_\theta(y\mid x)}
+\nabla_\theta J = \sum_y R(y)\ \boldsymbol{\nabla_\theta \pi_\theta(y\mid x)}
 $$
 
 乘的是 **π 的梯度**，不是 π 本身。所以要想办法，从 π 的梯度里"拆出"一个 π 来。
@@ -290,7 +290,7 @@ $$
 代回去：
 
 $$
-\boxed{\ \nabla_\theta \pi_\theta \;=\; \pi_\theta\, \nabla_\theta \log \pi_\theta\ }
+\boxed{\ \nabla_\theta \pi_\theta \ =\ \pi_\theta\ \nabla_\theta \log \pi_\theta\ }
 $$
 
 > **π 的梯度 = π 乘上 log π 的梯度。**
@@ -306,7 +306,7 @@ $$
 ![第四步](assets/img/12_step4.jpg)
 
 $$
-\nabla_\theta J = \sum_y \pi_\theta(y\mid x)\, R(y)\, \nabla_\theta \log \pi_\theta(y\mid x)
+\nabla_\theta J = \sum_y \pi_\theta(y\mid x)\ R(y)\ \nabla_\theta \log \pi_\theta(y\mid x)
 $$
 
 求和号里又出现了"概率 π 乘上某个量"，正是期望的形状。
@@ -316,8 +316,8 @@ $$
 ![第五步](assets/img/13_step5.jpg)
 
 $$
-\nabla_\theta J \;=\; \mathbb{E}_{y\sim\pi_\theta}\Big[ R(y)\, \nabla_\theta \log \pi_\theta(y\mid x) \Big]
-\;\approx\; \frac{1}{N}\sum_{i=1}^{N} R(y_i)\, \nabla_\theta \log \pi_\theta(y_i\mid x)
+\nabla_\theta J \ =\ \mathbb{E}_{y\sim\pi_\theta}\Big[ R(y)\ \nabla_\theta \log \pi_\theta(y\mid x) \Big]
+\ \approx\ \frac{1}{N}\sum_{i=1}^{N} R(y_i)\ \nabla_\theta \log \pi_\theta(y_i\mid x)
 $$
 
 **这就是 REINFORCE（Williams, 1992）。** 操作流程：
@@ -332,7 +332,7 @@ $$
 ![loss](assets/img/15_loss.jpg)
 
 $$
-\mathcal{L}(\theta) = -\frac{1}{N}\sum_{i=1}^{N} R(y_i)\, \log \pi_\theta(y_i\mid x)
+\mathcal{L}(\theta) = -\frac{1}{N}\sum_{i=1}^{N} R(y_i)\ \log \pi_\theta(y_i\mid x)
 $$
 
 逐符号拆解：
@@ -355,10 +355,10 @@ $$
 
 ![真的抽了 8 条](assets/img/13b_samples8.jpg)
 
-代进第五步的式子（$N=8$）：
+代进第五步的式子（ $N=8$）：
 
 $$
-\nabla_\theta J \approx \frac{1}{8}\sum_{i=1}^{8} R(y_i)\, \nabla_\theta \log \pi_\theta(y_i\mid x)
+\nabla_\theta J \approx \frac{1}{8}\sum_{i=1}^{8} R(y_i)\ \nabla_\theta \log \pi_\theta(y_i\mid x)
 = \frac{1}{8}\Big( \underbrace{\nabla\log\pi_1 + \cdots + \nabla\log\pi_7}_{7\ \text{条对的},\ R=1} \Big) + \frac{1}{8}\cdot 0
 $$
 
@@ -376,7 +376,7 @@ $$
 模型是一个 token 一个 token 写出来的，所以整条解答的概率等于每个 token 概率的连乘：
 
 $$
-\pi_\theta(y\mid x) = \prod_{t=1}^{T} \pi_\theta(y_t \mid x,\, y_{<t})
+\pi_\theta(y\mid x) = \prod_{t=1}^{T} \pi_\theta(y_t \mid x,\ y_{\lt t})
 $$
 
 比如那条写对的解答，前三个 token 的概率分别是 0.089、0.732、0.846，一直乘到第 246 个。
@@ -384,7 +384,7 @@ $$
 ### 9.2 取 log，连乘变连加
 
 $$
-\log \pi_\theta(y\mid x) = \sum_{t=1}^{T} \log \pi_\theta(y_t \mid x,\, y_{<t})
+\log \pi_\theta(y\mid x) = \sum_{t=1}^{T} \log \pi_\theta(y_t \mid x,\ y_{\lt t})
 $$
 
 高中学过：**乘积的 log，等于各自 log 的和。** 这一步是 PPO 一切实现的基础——不然 246 个数连乘会直接下溢成 0。
@@ -402,7 +402,7 @@ $$
 ### 9.4 梯度的含义
 
 $$
-\nabla_\theta \log \pi_\theta(y\mid x) = \sum_{t=1}^{T} \nabla_\theta \log \pi_\theta(y_t \mid x,\, y_{<t})
+\nabla_\theta \log \pi_\theta(y\mid x) = \sum_{t=1}^{T} \nabla_\theta \log \pi_\theta(y_t \mid x,\ y_{\lt t})
 $$
 
 **推一整条解答，就是把 246 个 token 每个都往上推一点**（按这条解答的分数加权）。反过来，跑前向时每个 token 的 log 概率都要保存下来，正是为了这一步反传。
@@ -430,11 +430,11 @@ $$
 ### 10.2 证明（三行）
 
 $$
-\mathbb{E}_{y\sim\pi_\theta}\big[ b\, \nabla_\theta \log \pi_\theta(y\mid x) \big]
+\mathbb{E}_{y\sim\pi_\theta}\big[ b\ \nabla_\theta \log \pi_\theta(y\mid x) \big]
 = b\sum_y \pi_\theta \cdot \frac{\nabla_\theta \pi_\theta}{\pi_\theta}
 = b\sum_y \nabla_\theta \pi_\theta
-= b\, \nabla_\theta \underbrace{\sum_y \pi_\theta(y\mid x)}_{=\,1}
-= b\, \nabla_\theta 1 = 0
+= b\ \nabla_\theta \underbrace{\sum_y \pi_\theta(y\mid x)}_{=\ 1}
+= b\ \nabla_\theta 1 = 0
 $$
 
 关键一步：**所有概率加起来恒等于 1**，它是常数，求导为 0。所以减去任何常数，都只是"减去一个梯度为零的东西"，平均梯度不变。
@@ -444,7 +444,7 @@ $$
 ![减基线后的梯度](assets/img/17_baseline.jpg)
 
 $$
-\nabla_\theta J = \mathbb{E}\Big[ (R-b)\, \nabla_\theta \log \pi_\theta \Big]
+\nabla_\theta J = \mathbb{E}\Big[ (R-b)\ \nabla_\theta \log \pi_\theta \Big]
 $$
 
 ![advantage](assets/img/18_advantage.jpg)
@@ -506,19 +506,19 @@ REINFORCE 是 **on-policy** 的：采样用的模型 = 正在更新的模型，�
 **第一步**：把新模型下的平均写开
 
 $$
-\mathbb{E}_{y\sim\pi_\theta}\big[f(y)\big] = \sum_y \pi_\theta(y)\, f(y)
+\mathbb{E}_{y\sim\pi_\theta}\big[f(y)\big] = \sum_y \pi_\theta(y)\ f(y)
 $$
 
 **第二步**：乘一个 $\pi_{\text{old}}$，再除一个 $\pi_{\text{old}}$
 
 $$
-= \sum_y \pi_{\text{old}}(y)\cdot \frac{\pi_\theta(y)}{\pi_{\text{old}}(y)}\, f(y)
+= \sum_y \pi_{\text{old}}(y)\cdot \frac{\pi_\theta(y)}{\pi_{\text{old}}(y)}\ f(y)
 $$
 
 **第三步**：认出这又是个期望，只不过概率换成了旧模型的
 
 $$
-= \mathbb{E}_{y\sim\pi_{\text{old}}}\left[ \frac{\pi_\theta(y)}{\pi_{\text{old}}(y)}\, f(y) \right]
+= \mathbb{E}_{y\sim\pi_{\text{old}}}\left[ \frac{\pi_\theta(y)}{\pi_{\text{old}}(y)}\ f(y) \right]
 $$
 
 一句话：**用旧样本算平均，每条乘上一个"新概率 ÷ 旧概率"的比值。**
@@ -528,7 +528,7 @@ $$
 ![PPO 目标的前身](assets/img/20_ppo_objective.jpg)
 
 $$
-L(\theta) = \mathbb{E}_{\pi_{\text{old}}}\big[\, r(\theta)\, A \,\big],
+L(\theta) = \mathbb{E}_{\pi_{\text{old}}}\big[\ r(\theta)\ A \ \big],
 \qquad r(\theta) = \frac{\pi_\theta(y\mid x)}{\pi_{\text{old}}(y\mid x)}
 $$
 
@@ -581,7 +581,7 @@ $$
 ![CLIP 目标](assets/img/22_clip.jpg)
 
 $$
-L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\,A,\ \operatorname{clip}(r,\,1-\varepsilon,\,1+\varepsilon)\,A \big) \Big]
+L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\ A,\ \operatorname{clip}(r,\ 1-\varepsilon,\ 1+\varepsilon)\ A \big) \Big]
 $$
 
 论文例子 $\varepsilon = 0.2$，于是 $r$ 只在 $[0.8,\ 1.2]$ 之间算数。
@@ -590,7 +590,7 @@ $$
 
 | 部分 | 作用 |
 | --- | --- |
-| $r\,A$ | 原来的重要性采样目标 |
+| $r\ A$ | 原来的重要性采样目标 |
 | $\operatorname{clip}(r,1-\varepsilon,1+\varepsilon)$ | 把比值截断在区间内 |
 | $\min(\cdot,\cdot)$ | 在"原值"和"截断值"之间取小 |
 
@@ -598,15 +598,15 @@ $$
 
 分两种情况看，这是理解 clip 的关键：
 
-**当 $A>0$（这条答案比平均好）**
+**当 $A\gt 0$（这条答案比平均好）**
 
-- $r$ 涨到 $1+\varepsilon$ 以上：$\operatorname{clip}$ 把 $r$ 压回 $1+\varepsilon$，再乘 $A$ 就比 $rA$ 小，$\min$ 取到**截断值** → 不再继续加码；
-- $r$ 掉到 $1-\varepsilon$ 以下：$\operatorname{clip}$ 把 $r$ 抬到 $1-\varepsilon$，乘 $A$ 后**比 $rA$ 大**，$\min$ 取到**原值** $rA$ → 照常算，不额外惩罚。
+- $r$ 涨到 $1+\varepsilon$ 以上： $\operatorname{clip}$ 把 $r$ 压回 $1+\varepsilon$，再乘 $A$ 就比 $rA$ 小， $\min$ 取到**截断值** → 不再继续加码；
+- $r$ 掉到 $1-\varepsilon$ 以下： $\operatorname{clip}$ 把 $r$ 抬到 $1-\varepsilon$，乘 $A$ 后**比 $rA$ 大**， $\min$ 取到**原值** $rA$ → 照常算，不额外惩罚。
 
-**当 $A<0$（这条答案比平均差）**
+**当 $A\lt 0$（这条答案比平均差）**
 
-- $r$ 掉到 $1-\varepsilon$ 以下：截断值乘 $A$ 变小，$\min$ 取**截断值** → 不再继续加码；
-- $r$ 涨到 $1+\varepsilon$ 以上：原值乘 $A$ 更小，$\min$ 取**原值** → 照常算。
+- $r$ 掉到 $1-\varepsilon$ 以下：截断值乘 $A$ 变小， $\min$ 取**截断值** → 不再继续加码；
+- $r$ 涨到 $1+\varepsilon$ 以上：原值乘 $A$ 更小， $\min$ 取**原值** → 照常算。
 
 一句话总结（原片原话）：
 
@@ -646,7 +646,7 @@ $$
 **第一样：价值网络当基线**
 
 $$
-b_t = V_\psi(x,\, y_{<t})
+b_t = V_\psi(x,\ y_{\lt t})
 $$
 
 看着写了一半的解答，预测"最终能拿几分"，当作每个 token 的基线。这样基线不再是全局常数，而是**每个位置一个预测值**，方差压得更低。
@@ -671,7 +671,7 @@ $$
 A_i = \frac{R_i - \operatorname{mean}(R_1,\dots,R_G)}{\operatorname{std}(R_1,\dots,R_G)}
 $$
 
-每题抽一组（$G$ 条）解答，**用组内平均分当基线，再除以标准差**。省掉了价值网络，同时自带归一化。
+每题抽一组（ $G$ 条）解答，**用组内平均分当基线，再除以标准差**。省掉了价值网络，同时自带归一化。
 
 ### 13.3 三代方案对比
 
@@ -711,7 +711,7 @@ $$
 
 <details><summary>答案</summary>
 
-因为 $\sum_y \pi_\theta(y\mid x)=1$，所有概率加起来是 1，所以这是一个**加权平均**：每条解答按被写出的概率加权、乘以它的分数。分数取 1/0 时，$J$ 就退化成"正确率"。
+因为 $\sum_y \pi_\theta(y\mid x)=1$，所有概率加起来是 1，所以这是一个**加权平均**：每条解答按被写出的概率加权、乘以它的分数。分数取 1/0 时， $J$ 就退化成"正确率"。
 
 </details>
 
@@ -755,11 +755,11 @@ $$
 
 </details>
 
-**Q7.** 计算题：某 token 在旧模型下概率 0.1，在新模型下 0.25，比值是多少？若 $A=+2$、$\varepsilon=0.2$，clip 后的这一项是多少？
+**Q7.** 计算题：某 token 在旧模型下概率 0.1，在新模型下 0.25，比值是多少？若 $A=+2$、 $\varepsilon=0.2$，clip 后的这一项是多少？
 
 <details><summary>答案</summary>
 
-$r=0.25/0.1=2.5$。$\operatorname{clip}(2.5,0.8,1.2)=1.2$。因为 $A>0$，$\min(2.5\times2,\ 1.2\times2)=\min(5,\ 2.4)=2.4$。也就是说，这条样本只按 1.2 的权重算，不再是 2.5。
+$r=0.25/0.1=2.5$。 $\operatorname{clip}(2.5,0.8,1.2)=1.2$。因为 $A\gt 0$， $\min(2.5\times2,\ 1.2\times2)=\min(5,\ 2.4)=2.4$。也就是说，这条样本只按 1.2 的权重算，不再是 2.5。
 
 </details>
 
