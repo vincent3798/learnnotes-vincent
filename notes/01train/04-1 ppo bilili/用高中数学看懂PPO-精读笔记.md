@@ -92,7 +92,7 @@ $$
 $$
 
 $$
-\text{clip:}\quad L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\ A,\ \operatorname{clip}(r,\ 1-\varepsilon,\ 1+\varepsilon)\ A \big) \Big]
+\text{clip:}\quad L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\ A,\ \mathop{\mathrm{clip}}(r,\ 1-\varepsilon,\ 1+\varepsilon)\ A \big) \Big]
 $$
 
 注意：前三行是**梯度**（要往哪走），第四行是**目标函数**（写成 loss 交给框架自动求导）。这两者在本片里是同一件事的两种写法，第 12 节会说明它们怎么对上。
@@ -581,7 +581,7 @@ $$
 ![CLIP 目标](assets/img/22_clip.jpg)
 
 $$
-L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\ A,\ \operatorname{clip}(r,\ 1-\varepsilon,\ 1+\varepsilon)\ A \big) \Big]
+L^{\text{CLIP}}(\theta) = \mathbb{E}\Big[ \min\big( r\ A,\ \mathop{\mathrm{clip}}(r,\ 1-\varepsilon,\ 1+\varepsilon)\ A \big) \Big]
 $$
 
 论文例子 $\varepsilon = 0.2$，于是 $r$ 只在 $[0.8,\ 1.2]$ 之间算数。
@@ -591,7 +591,7 @@ $$
 | 部分 | 作用 |
 | --- | --- |
 | $r\ A$ | 原来的重要性采样目标 |
-| $\operatorname{clip}(r,1-\varepsilon,1+\varepsilon)$ | 把比值截断在区间内 |
+| $\mathop{\mathrm{clip}}(r,1-\varepsilon,1+\varepsilon)$ | 把比值截断在区间内 |
 | $\min(\cdot,\cdot)$ | 在"原值"和"截断值"之间取小 |
 
 ### 12.3 为什么用 min：只截"过度"的那个方向
@@ -600,8 +600,8 @@ $$
 
 **当 $A\gt 0$（这条答案比平均好）**
 
-- $r$ 涨到 $1+\varepsilon$ 以上： $\operatorname{clip}$ 把 $r$ 压回 $1+\varepsilon$，再乘 $A$ 就比 $rA$ 小， $\min$ 取到**截断值** → 不再继续加码；
-- $r$ 掉到 $1-\varepsilon$ 以下： $\operatorname{clip}$ 把 $r$ 抬到 $1-\varepsilon$，乘 $A$ 后**比 $rA$ 大**， $\min$ 取到**原值** $rA$ → 照常算，不额外惩罚。
+- $r$ 涨到 $1+\varepsilon$ 以上： $\mathop{\mathrm{clip}}$ 把 $r$ 压回 $1+\varepsilon$，再乘 $A$ 就比 $rA$ 小， $\min$ 取到**截断值** → 不再继续加码；
+- $r$ 掉到 $1-\varepsilon$ 以下： $\mathop{\mathrm{clip}}$ 把 $r$ 抬到 $1-\varepsilon$，乘 $A$ 后**比 $rA$ 大**， $\min$ 取到**原值** $rA$ → 照常算，不额外惩罚。
 
 **当 $A\lt 0$（这条答案比平均差）**
 
@@ -668,7 +668,7 @@ $$
 ![GRPO](assets/img/26_grpo.jpg)
 
 $$
-A_i = \frac{R_i - \operatorname{mean}(R_1,\dots,R_G)}{\operatorname{std}(R_1,\dots,R_G)}
+A_i = \frac{R_i - \mathop{\mathrm{mean}}(R_1,\dots,R_G)}{\mathop{\mathrm{std}}(R_1,\dots,R_G)}
 $$
 
 每题抽一组（ $G$ 条）解答，**用组内平均分当基线，再除以标准差**。省掉了价值网络，同时自带归一化。
@@ -679,7 +679,7 @@ $$
 | --- | --- | --- | --- |
 | REINFORCE | 没有（或常数） | 否 | 教学、小规模 |
 | PPO（InstructGPT） | 价值网络 $V_\psi$ 逐步预测 | **是** | RLHF 对齐 |
-| GRPO（DeepSeek） | 组内平均分 $\operatorname{mean}(R)$ | 否 | 推理类任务 |
+| GRPO（DeepSeek） | 组内平均分 $\mathop{\mathrm{mean}}(R)$ | 否 | 推理类任务 |
 
 **共性一句话：三个算法要解决的其实是同一个问题——"基线怎么给"。**
 
@@ -759,7 +759,7 @@ $$
 
 <details><summary>答案</summary>
 
-$r=0.25/0.1=2.5$。 $\operatorname{clip}(2.5,0.8,1.2)=1.2$。因为 $A\gt 0$， $\min(2.5\times2,\ 1.2\times2)=\min(5,\ 2.4)=2.4$。也就是说，这条样本只按 1.2 的权重算，不再是 2.5。
+$r=0.25/0.1=2.5$。 $\mathop{\mathrm{clip}}(2.5,0.8,1.2)=1.2$。因为 $A\gt 0$， $\min(2.5\times2,\ 1.2\times2)=\min(5,\ 2.4)=2.4$。也就是说，这条样本只按 1.2 的权重算，不再是 2.5。
 
 </details>
 
