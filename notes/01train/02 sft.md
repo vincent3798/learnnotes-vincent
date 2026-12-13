@@ -41,7 +41,7 @@
 设一个 batch 有 $B$ 条样本，序列长度 $L$，词表大小 $V$：
 
 $$
-\text{input_ids}_{[B, L]} \rightarrow \text{Embedding}_{[B, L, d]} \rightarrow \text{Transformer} \times N \rightarrow \text{logits}_{[B, L, V]}
+\mathrm{input\_ids}_{[B, L]} \rightarrow \text{Embedding}_{[B, L, d]} \rightarrow \text{Transformer} \times N \rightarrow \text{logits}_{[B, L, V]}
 $$
 
 logits 的含义是：**位置 $t$ 的向量，是模型对「$t+1$ 位置该是哪个 token」的打分**。经过 softmax 后就是概率分布：
