@@ -105,6 +105,89 @@ torch.nn.utils.clip_grad_norm_(params, 1.0)      # 梯度裁剪，防止炸飞
 optimizer.step(); optimizer.zero_grad()          # 更新并清零
 ```
 
+`loss.backward()` 做的事，是沿着计算图把「每个参数该往哪调、调多少」算出来。要理解它算的是什么，得先看链式法则的起点：损失对 logits 的梯度。
+
+#### 1.6.1 梯度的起点
+
+单看一个位置 $t$，logits $z\_t \in \mathbb{R}^{V}$ 经 softmax 得到分布，损失是正确 token 的负对数概率：
+
+$$
+\mathcal{L}_t = -\log p_\theta(y_t \mid y_{\lt t}) = -z_{t,y_t} + \log \sum_{k} \exp(z_{t,k})
+$$
+
+对每个 logits 分量求导，只有两步：
+
+$$
+\frac{\partial \mathcal{L}_t}{\partial z_{t,j}} = p_\theta(j \mid y_{\lt t}) - \mathbf{1}[j = y_t]
+$$
+
+即**梯度向量 = 预测分布 − one-hot 目标**。这个形式有三层含义：
+
+- 正确 token 上 $p\_y - 1 \lt 0$，梯度为负，更新把它的 logit 抬高；
+- 错误 token 上 $p\_j \gt 0$，梯度为正，更新把它压低；
+- 所有分量加起来恒为 0，因为 $\sum p = 1$——softmax 只做相对重分配，不改变总量。
+
+梯度大小天然正比于「错得有多离谱」：答对且自信时接近 0，完全答错时接近 $-1$。这是交叉熵比 MSE 更适合分类任务的根本原因。
+
+#### 1.6.2 手算一个位置
+
+设词表只有 3 个词，logits $z = [2.0,\ 0.5,\ -1.0]$，正确 token 是第 3 个：
+
+| 项 | 计算 | 值 |
+| --- | --- | --- |
+| $e^{z}$ | — | $[7.389,\ 1.649,\ 0.368]$ |
+| 概率 $p$ | 各自除以和 9.406 | $[0.785,\ 0.175,\ 0.040]$ |
+| 损失 $\mathcal{L}$ | $-\log 0.040$ | $3.22$ |
+| 梯度 $\partial \mathcal{L}/\partial z$ | $p - [0,\ 0,\ 1]$ | $[0.785,\ 0.175,\ -0.960]$ |
+
+最后一行就是反向传播真正往下传的东西：第 3 个分量是负的（往上推），前两个是正的（往下压），三者相加约为 0。
+
+#### 1.6.3 从 logits 到权重
+
+设最后一层 hidden 是 $h\_t \in \mathbb{R}^{d}$，lm_head 权重 $W \in \mathbb{R}^{V \times d}$，则 $z\_t = W h\_t$。链式法则给出：
+
+$$
+\frac{\partial \mathcal{L}_t}{\partial W} = (p_t - e_{y_t}) h_t^\top, \qquad
+\frac{\partial \mathcal{L}_t}{\partial h_t} = W^\top (p_t - e_{y_t})
+$$
+
+前者是外积，形状 $V \times d$，与 $W$ 完全相同；后者是 $d$ 维向量，继续往前穿过 Transformer 各层。**梯度永远与参数同形状**，这就是 `param.grad` 的含义。
+
+| 量 | 形状 |
+| --- | --- |
+| logits $z$ | $B \times L \times V$ |
+| $\partial \mathcal{L}/\partial z$ | $B \times L \times V$ |
+| lm_head 权重 $W$ | $V \times d$ |
+| $\partial \mathcal{L}/\partial W$ | $V \times d$ |
+
+#### 1.6.4 mask 与 batch 怎么进来
+
+一条序列有 $L$ 个位置，每个位置各自 softmax、各自算一个交叉熵。因为**总损失是各位置之和，不是连乘**，梯度也直接线性相加：
+
+$$
+\frac{\partial \mathcal{L}}{\partial z_t} = \frac{M_t}{N}\left(p_t - e_{y_t}\right), \qquad N = \sum_t M_t
+$$
+
+- $M\_t = 0$ 的位置（prompt、padding）梯度严格为 0——mask 在反向里的真实含义不是「不计算」，而是「算出来乘 0」；
+- 除以 $N$ 让有效学习率与样本长度无关，不同 batch 的 loss 才可比；
+- batch 维度再对 $B$ 条样本平均；梯度累积则相反，是把多个 micro-batch 的梯度**相加**后除以累积步数，数学上等价于一次大 batch。
+
+#### 1.6.5 工程落地的三个要点
+
+1. **用 `log_softmax` 而不是先 `softmax` 再取 `log`**：概率很小时后者会下溢成 `log(0) = -inf`；`F.cross_entropy` 内部就是把 `log_softmax` 和 `nll_loss` 融合在一起；
+2. **`ignore_index=-100` 就是 $M\_t = 0$**：反向时这些位置的梯度直接被置 0，与手写掩码完全等价；
+3. **梯度裁剪作用于整条参数梯度的范数**，不是逐元素截断。 $\partial \mathcal{L}/\partial W$ 可能因为个别难样本而异常大，裁剪防止一步把权重冲坏。
+
+#### 1.6.6 三个常见误区
+
+- **「整句概率做一次 softmax」是错的**。因果 LM 是每个位置一个独立的 $V$ 维 softmax，整句概率是各位置概率的**乘积**，取 log 后才变成**求和**——这才是长序列梯度不会指数爆炸的原因。
+- **传回去的不是标量误差**。反向传播传的是 $p - e\_y$ 这个向量，每个 token、每个词表位置都有自己的分量。
+- **mask 不等于截断**。prompt 位置仍要参与前向（为 response 提供上下文），只是不产生梯度；连前向都去掉，模型就看不到问题了。
+
+如果用了 label smoothing，梯度会变成 $(1-\epsilon)(p - e\_y) + \epsilon(p - u)$，其中 $u$ 是均匀分布——相当于给「错误 token 也不要压到 0」留了余地。
+
+#### 1.6.7 参数更新与超参
+
 几个和预训练不同、值得单独记住的点：
 
 | 项 | 典型取值 | 说明 |
