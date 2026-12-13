@@ -4,6 +4,8 @@
 
 一句话概括：**预训练让模型"会说话"，SFT 让模型"听得懂指令、按格式说话"**。二者的损失函数是同一个交叉熵，区别只在两处——数据形态变了，以及**哪些 token 参与算 loss** 变了。
 
+本章的代码与配置统一以 **Qwen2.5-Instruct** 为例（ChatML 模板）。Qwen 系列的特殊 token、Base / Instruct 的差异、以及 Qwen3 的 thinking 模式，集中放在第四节。
+
 先给一张全局地图，后面三节分别展开：
 
 | 阶段 | 输入 | 输出 | 关键动作 |
@@ -229,6 +231,8 @@ TCP 和 UDP 的区别？<|im_end|>
 
 **不要自己手拼字符串**。同一份 JSON 用不同模板渲染，得到的 token 序列完全不同；手拼还容易漏掉 EOS，导致模型学不会「说完就停」。
 
+Qwen 系列的 token id、Base 与 Instruct 的模板差异、以及三个高频踩坑点，见 4.2。
+
 #### 2.1.4 训练和推理必须用同一个模板
 
 这是 SFT 最隐蔽、最高频的坑。训练时用模板 A 渲染，推理时用模板 B（或框架默认模板），模型看到的是**它从没见过的输入格式**，表现会莫名其妙地差，而且 loss 曲线看起来完全正常。
@@ -345,10 +349,11 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
-MODEL = "Qwen/Qwen2.5-0.5B"
+MODEL = "Qwen/Qwen2.5-1.5B-Instruct"   # 用 Instruct 版：ChatML 特殊 token 已经训练过
 IGNORE = -100
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL)
+tokenizer.padding_side = "right"       # 训练用右 padding；推理生成时才用左 padding
 if tokenizer.pad_token is None:
     tokenizer.pad_token = tokenizer.eos_token
 
@@ -464,7 +469,7 @@ from trl import SFTTrainer, SFTConfig
 ds = load_dataset("json", data_files="data/sft_demo.jsonl", split="train")
 
 trainer = SFTTrainer(
-    model="Qwen/Qwen2.5-0.5B",
+    model="Qwen/Qwen2.5-1.5B-Instruct",
     train_dataset=ds,
     args=SFTConfig(
         output_dir="out/sft",
@@ -682,6 +687,131 @@ swift infer \
 | 适合场景 | 学习原理、自定义 loss | 快速实验 | 生产训练、多模型对比 |
 
 学习路径建议：**先用 3.1 跑通一遍，知道 labels 和 loss 长什么样；再用 TRL 或 swift 提速；出问题时回到手写版本定位。**
+
+---
+
+## 四、以 Qwen 系列为例的实战要点
+
+前三节讲的是通用原理，这一节补上 Qwen 系列的具体差异——它们不是「可选知识」，用错了会直接训崩，或者训成复读机。
+
+### 4.1 选哪个 Qwen 做起点
+
+| 模型 | 典型用途 | 显存可行性 |
+| --- | --- | --- |
+| Qwen2.5-0.5B / 1.5B / 3B-Instruct | 跑通流程、验证数据和掩码 | 单卡 24GB 绰绰有余 |
+| Qwen2.5-7B-Instruct | 领域微调的主力尺寸 | LoRA 单卡可行，全参要 4 卡以上 |
+| Qwen2.5-14B / 32B-Instruct | 追求质量的生产模型 | 需要 ZeRO3 / FSDP |
+| Qwen2.5-Coder-* | 代码任务 | 与通用版模板一致 |
+| Qwen3-* | 需要长链推理的场景 | 有 thinking 模式，见 4.3 |
+
+**尺寸选择**：数据不到 1 万条时，先拿 7B + LoRA 跑通；评估分数不够再考虑放大，别一上来就 32B 全参。
+
+**Base 还是 Instruct**：这是 Qwen 上最容易选错的一步。
+
+| | Qwen2.5-*-Base | Qwen2.5-*-Instruct |
+| --- | --- | --- |
+| 是否做过 SFT / DPO | 否 | 是 |
+| ChatML 特殊 token | **没训练过** | 已充分训练 |
+| 套 Instruct 模板的结果 | 梯度可能直接 NaN | 正常 |
+| 数据量需求 | 大（十万级起） | 中等（千~万级） |
+| 主要风险 | 模板用错直接崩 | 过拟合、原有风格漂移 |
+
+结论：**要做格式、风格、领域行为的对齐，从 Instruct 起步；要注入大量新知识或新语言，才从 Base 起步。**
+
+### 4.2 Qwen 的特殊 token 与三个坑
+
+Qwen2.5 全系列共用一套特殊 token：
+
+| token | id | 作用 |
+| --- | --- | --- |
+| `<\|endoftext\|>` | 151643 | 预训练序列结束标记，Qwen2.5 也常拿它当 pad |
+| `<\|im_start\|>` | 151644 | 一轮对话开始 |
+| `<\|im_end\|>` | 151645 | 一轮对话结束（assistant 说完就该停） |
+
+ChatML 渲染出来是这样：
+
+```text
+<|im_start|>system
+你是一个简洁的中文助手。<|im_end|>
+<|im_start|>user
+TCP 和 UDP 的区别？<|im_end|>
+<|im_start|>assistant
+TCP 可靠有连接，UDP 不可靠无连接。<|im_end|>
+```
+
+**坑一：Base 模型不能用 Instruct 的模板。**
+
+`<|im_start|>` 和 `<|im_end|>` 在 base 的词表里**存在**，但对应的 embedding 从未被训练过。直接拿 Instruct 的 chat template 去训 base，loss 可能一开始就是 NaN 或剧烈震荡。base 做 SFT 的正确做法是纯文本拼接、用 `<|endoftext|>` 收尾。
+
+**坑二：pad 与 eos 混用会导致「停不下来」。**
+
+Qwen2.5 的部分模型把 `pad_token` 直接设成 `<|endoftext|>`。如果训练时没把 pad 位置的 label 设成 -100，模型会学到「输出结束符之后继续输出」；推理时又用错停止标记，就表现为无限生成。两条规则：
+
+- 训练：pad 位置必须 `labels = -100`，且 `attention_mask = 0`；
+- 推理：停止标记以模型目录下 `generation_config.json` 的 `eos_token_id` 为准，不要凭记忆写死。保险起见可以同时把 `["<|im_end|>", "<|endoftext|>"]` 设为停用词。
+
+**坑三：EOS 被追加两次。**
+
+Qwen2.5 的 ChatML 模板本身就以 `<|im_end|>\n` 结尾。如果再用 `add_eos_token=True` 或依赖框架自动追加，序列尾部会多一个结束标记——模型会学到「说完还要再说一个结束符」。用 `apply_chat_template(..., tokenize=True)` 直接拿结果，或者显式传 `add_eos_token=False`。
+
+### 4.3 Qwen3 的 thinking 模式
+
+从 Qwen3 开始，模型有「先思考再回答」的两种模式，SFT 时必须明确选一种：
+
+```python
+text = tokenizer.apply_chat_template(
+    messages,
+    tokenize=False,
+    add_generation_prompt=False,
+    enable_thinking=False,      # 关掉思考，只学直接回答
+)
+```
+
+- `enable_thinking` 默认是 `True`；设为 `False` 时，模板会在 assistant 开头预填一个空的 `<｜end▁of▁thinking｜>` 块，让模型跳过推理；
+- 单条样本也可以在 user / system 消息里写 `/think` 和 `/no_think`，模型按最近一次出现的标记决定；
+- **训练数据别只给非推理样本**：只训直接回答会让推理能力退化，官方做法是「思考模式融合」，把两类数据混在一起训（常见配比约 3:1）；
+- 如果用 `assistant_only_loss=True`，注意预填的空 `<｜end▁of▁thinking｜>` 块不属于模型要生成的内容，别让它进入 loss（TRL 在这方面有过已知 bug，建议打印掩码确认）。
+
+一句话：**Qwen2.5 只有「怎么答」，Qwen3 多了一个「要不要先想」的维度，训练数据要和推理时的开关保持一致。**
+
+### 4.4 Qwen 的推荐超参
+
+| 项 | LoRA | 全参 |
+| --- | --- | --- |
+| 学习率 | $1\times10^{-4}$ | $1\times10^{-5}$ ~ $2\times10^{-5}$ |
+| epoch | 2 ~ 3 | 1 ~ 2（Instruct 起点） |
+| rank / alpha | 8 ~ 32 / 32 ~ 64 | — |
+| target modules | `all-linear`，或 q/k/v/o + gate/up/down | — |
+| max_length | 2048 ~ 8192 | 同左 |
+| 全局 batch | 32 ~ 128 | 64 ~ 256 |
+| warmup | 3% ~ 5% | 3% |
+| 精度 | bf16 | bf16 |
+| 并行 | 单卡即可 | ZeRO3 / FSDP |
+
+两个和 Qwen 直接相关的经验：
+
+- **从 Instruct 起步时 epoch 要更少**。它已经在这个分布上训过，再多训两轮就是过拟合，典型信号是回答开始复读、多样性下降；
+- **长上下文任务不要盲开 YaRN**。先用原生长度跑通，确认是长度瓶颈再改 RoPE 配置，否则会白白损伤短文本能力。
+
+### 4.5 一个端到端的最小清单
+
+1. **确认模板**（训练前必做）：
+
+```python
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-7B-Instruct")
+print(tok.apply_chat_template(
+    [{"role": "user", "content": "你好"}],
+    tokenize=False,
+    add_generation_prompt=True,
+))
+```
+
+2. **确认掩码**：用 3.1.3 的脚本打印「参与 loss 的文本」；
+3. **训练**：单卡 LoRA 用 3.1.2，多卡 / 生产用 3.2.2；
+4. **验证**：`swift infer` 或 transformers 直接 generate，停止标记用 `generation_config.json` 里的 `eos_token_id`；
+5. **评测**：业务集 + 通用集各跑一遍，确认没退化（见 3.1.6）。
 
 ---
 
