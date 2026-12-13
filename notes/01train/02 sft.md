@@ -41,7 +41,7 @@
 设一个 batch 有 $B$ 条样本，序列长度 $L$，词表大小 $V$：
 
 $$
-\text{input\_ids}_{[B, L]} \rightarrow \text{Embedding}_{[B, L, d]} \rightarrow \text{Transformer} \times N \rightarrow \text{logits}_{[B, L, V]}
+\text{input_ids}_{[B, L]} \rightarrow \text{Embedding}_{[B, L, d]} \rightarrow \text{Transformer} \times N \rightarrow \text{logits}_{[B, L, V]}
 $$
 
 logits 的含义是：**位置 $t$ 的向量，是模型对「$t+1$ 位置该是哪个 token」的打分**。经过 softmax 后就是概率分布：
@@ -136,7 +136,7 @@ $$
 \mathcal{L} = -\frac{(-0.223) + (-0.693) + (-1.609)}{3} = \frac{2.525}{3} \approx 0.842
 $$
 
-对照一下换归一化方式会差多少：如果错用序列总长 $L=10$（prompt 7 个 token）做分母，$\mathcal{L} = 2.525 / 10 = 0.252$。同一个模型、同一批数据，loss 差了 3 倍多——这就是为什么分母必须是 $N$。
+对照一下换归一化方式会差多少：如果错用序列总长 $L=10$（prompt 7 个 token）做分母， $\mathcal{L} = 2.525 / 10 = 0.252$。同一个模型、同一批数据，loss 差了 3 倍多——这就是为什么分母必须是 $N$。
 
 再注意一点：**三个 token 的梯度是「各自独立贡献、然后相加」的**，不存在谁权重更高。模型对「首都」给的概率最低（0.2），它的 $\log p$ 最大（-1.609），贡献了超过 60% 的 loss——**loss 天然把注意力放在模型当前最不会的地方**。
 
@@ -425,6 +425,8 @@ for epoch in range(2):
         if step % 10 == 0:
             print(f"epoch={epoch} step={step} loss={loss.item():.4f}")
 ```
+
+这段代码有两个和 Qwen 直接相关的选择：用 **Instruct 版**而不是 base，因为 base 的 ChatML 特殊 token 没训练过；`padding_side` 显式设成 `right`，避免推理配置串进来。原因见 4.1 和 4.2。
 
 #### 3.1.3 验证掩码是否正确
 
@@ -767,10 +769,10 @@ text = tokenizer.apply_chat_template(
 )
 ```
 
-- `enable_thinking` 默认是 `True`；设为 `False` 时，模板会在 assistant 开头预填一个空的 `<｜end▁of▁thinking｜>` 块，让模型跳过推理；
+- `enable_thinking` 默认是 `True`；设为 `False` 时，模板会在 assistant 开头预填一个空的 `` 块，让模型跳过推理；
 - 单条样本也可以在 user / system 消息里写 `/think` 和 `/no_think`，模型按最近一次出现的标记决定；
 - **训练数据别只给非推理样本**：只训直接回答会让推理能力退化，官方做法是「思考模式融合」，把两类数据混在一起训（常见配比约 3:1）；
-- 如果用 `assistant_only_loss=True`，注意预填的空 `<｜end▁of▁thinking｜>` 块不属于模型要生成的内容，别让它进入 loss（TRL 在这方面有过已知 bug，建议打印掩码确认）。
+- 如果用 `assistant_only_loss=True`，注意预填的空 `` 块不属于模型要生成的内容，别让它进入 loss（TRL 在这方面有过已知 bug，建议打印掩码确认）。
 
 一句话：**Qwen2.5 只有「怎么答」，Qwen3 多了一个「要不要先想」的维度，训练数据要和推理时的开关保持一致。**
 
@@ -827,6 +829,9 @@ print(tok.apply_chat_template(
 | packing | 多条短样本拼成长序列提高吞吐，必须做 attention 隔离 |
 | replay | 混入少量预训练/通用数据，防止灾难性遗忘 |
 | arrow | datasets 的列式存储格式，swift 用它做数据集缓存，多卡共享 |
+| `<\|im_end\|>` | Qwen 的轮次结束标记，assistant 说完就该停 |
+| thinking 模式 | Qwen3 的能力：先推理再回答，由 `enable_thinking` 控制 |
+| Base vs Instruct | Base 没训过 ChatML 特殊 token，套 Instruct 模板会崩 |
 | 灾难性遗忘 | 只学新任务导致原有能力退化，SFT 数据越窄越严重 |
 
 **最容易混淆的三组**：
