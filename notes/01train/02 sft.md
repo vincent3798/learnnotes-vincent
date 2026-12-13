@@ -107,6 +107,33 @@ optimizer.step(); optimizer.zero_grad()          # 更新并清零
 
 `loss.backward()` 做的事，是沿着计算图把「每个参数该往哪调、调多少」算出来。要理解它算的是什么，得先看链式法则的起点：损失对 logits 的梯度。
 
+后面的推导反复用同一套记号，先看这张表：
+
+| 符号 | 含义 | 形状 / 取值 |
+| --- | --- | --- |
+| $t$ | 序列中的某个位置 | 整数 |
+| $y\_t$ | 位置 $t$ 的真实 token，也就是 label | 词表下标 |
+| $y\_{\lt t}$ | 位置 $t$ 之前的全部 token，即上文 | 序列 |
+| $V$ | 词表大小 | Qwen2.5 约 15 万 |
+| $z\_t$ | 位置 $t$ 的 logits 向量 | $V$ 维 |
+| $z\_{t,j}$ | 该向量第 $j$ 个分量，即模型给第 $j$ 个词的原始分数 | 实数 |
+| $p\_t$ | 位置 $t$ 的完整概率分布，softmax 之后 | $V$ 维，和为 1 |
+| $p\_{t,j}$ | 其中第 $j$ 个词的概率 | 0 ~ 1 |
+| $e\_{y\_t}$ | one-hot 向量：正确 token 处为 1，其余为 0 | $V$ 维 |
+| $\mathbf{1}[j = y\_t]$ | 示性函数，和 one-hot 同义，只是写成标量形式 | 0 或 1 |
+| $\mathcal{L}\_t$ | 单个位置的损失 | 标量 |
+| $\mathcal{L}$ | 整个 batch 的平均损失 | 标量 |
+| $h\_t$ | 最后一层 Transformer 输出的隐状态 | $d$ 维 |
+| $d$ | 隐层维度 | Qwen2.5-7B 为 3584 |
+| $W$ | lm_head 权重矩阵，把 $h$ 映射成 $z$ | $V \times d$ |
+| $\top$ | 转置 | — |
+| $M\_t$ | 掩码：response 为 1，prompt 和 padding 为 0 | 0 或 1 |
+| $N$ | 一条序列里参与 loss 的 token 数 | 整数 |
+| $B$ | batch 大小 | 整数 |
+| $L$ | 序列长度 | 整数 |
+| $\epsilon$ | label smoothing 系数 | 0 ~ 1，常用 0.1 |
+| $u$ | 均匀分布 | 每个词 $1/V$ |
+
 #### 1.6.1 梯度的起点
 
 单看一个位置 $t$，logits $z\_t \in \mathbb{R}^{V}$ 经 softmax 得到分布，损失是正确 token 的负对数概率：
@@ -115,13 +142,17 @@ $$
 \mathcal{L}_t = -\log p_\theta(y_t \mid y_{\lt t}) = -z_{t,y_t} + \log \sum_{k} \exp(z_{t,k})
 $$
 
+其中 $\mathcal{L}\_t$ 是位置 $t$ 的损失； $z\_{t,y\_t}$ 是模型给正确 token 打的那个分数； $\sum\_{k} \exp(z\_{t,k})$ 是 softmax 的配分函数，把所有分数归一化成概率。外面套负对数，意思就是「让正确 token 的概率越大越好」。
+
 对每个 logits 分量求导，只有两步：
 
 $$
 \frac{\partial \mathcal{L}_t}{\partial z_{t,j}} = p_\theta(j \mid y_{\lt t}) - \mathbf{1}[j = y_t]
 $$
 
-即**梯度向量 = 预测分布 − one-hot 目标**。这个形式有三层含义：
+其中 $p\_\theta(j \mid y\_{\lt t})$ 是模型给第 $j$ 个词的概率； $\mathbf{1}[j = y\_t]$ 是示性函数， $j$ 正好是正确 token 时取 1，其余取 0。求导时， $-z\_{t,y\_t}$ 这一项只对正确 token 贡献 $-1$，而 $\log\sum\exp$ 这一项求导正好得到 softmax 概率本身。
+
+即**梯度向量 = 预测分布 − one-hot 目标**。为简洁，后面把正确 token 的概率 $p\_{t,y\_t}$ 简记作 $p\_y$，把第 $j$ 个词的概率简记作 $p\_j$。这个形式有三层含义：
 
 - 正确 token 上 $p\_y - 1 \lt 0$，梯度为负，更新把它的 logit 抬高；
 - 错误 token 上 $p\_j \gt 0$，梯度为正，更新把它压低；
@@ -131,7 +162,7 @@ $$
 
 #### 1.6.2 手算一个位置
 
-设词表只有 3 个词，logits $z = [2.0,\ 0.5,\ -1.0]$，正确 token 是第 3 个：
+设词表只有 3 个词，logits $z = [2.0,\ 0.5,\ -1.0]$，正确 token 是第 3 个。这一步只看单个位置，所以省略下标 $t$；表中 $p$ 是 softmax 后的概率向量， $e^{z}$ 表示对每个 logit 逐元素取指数：
 
 | 项 | 计算 | 值 |
 | --- | --- | --- |
@@ -151,7 +182,7 @@ $$
 \frac{\partial \mathcal{L}_t}{\partial h_t} = W^\top (p_t - e_{y_t})
 $$
 
-前者是外积，形状 $V \times d$，与 $W$ 完全相同；后者是 $d$ 维向量，继续往前穿过 Transformer 各层。**梯度永远与参数同形状**，这就是 `param.grad` 的含义。
+其中 $p\_t - e\_{y\_t}$ 就是 1.6.1 算出的梯度向量，长度 $V$； $h\_t^\top$ 是把隐状态转置成行向量，长度 $d$。两者做外积得到的矩阵与 $W$ 形状完全相同，每个元素等于「某个词的梯度分量 × 某个隐层维度」。第二个式子给出的 $\partial \mathcal{L}/\partial h\_t$ 是 $d$ 维向量，继续往前穿过 Transformer 各层。**梯度永远与参数同形状**，这就是 `param.grad` 的含义。
 
 | 量 | 形状 |
 | --- | --- |
@@ -167,6 +198,8 @@ $$
 $$
 \frac{\partial \mathcal{L}}{\partial z_t} = \frac{M_t}{N}\left(p_t - e_{y_t}\right), \qquad N = \sum_t M_t
 $$
+
+其中 $M\_t$ 是位置 $t$ 的掩码， $N$ 是这条序列里参与 loss 的 token 数； $p\_t - e\_{y\_t}$ 仍是 1.6.1 的梯度向量，只是整体乘了系数 $M\_t / N$。
 
 - $M\_t = 0$ 的位置（prompt、padding）梯度严格为 0——mask 在反向里的真实含义不是「不计算」，而是「算出来乘 0」；
 - 除以 $N$ 让有效学习率与样本长度无关，不同 batch 的 loss 才可比；
@@ -184,7 +217,7 @@ $$
 - **传回去的不是标量误差**。反向传播传的是 $p - e\_y$ 这个向量，每个 token、每个词表位置都有自己的分量。
 - **mask 不等于截断**。prompt 位置仍要参与前向（为 response 提供上下文），只是不产生梯度；连前向都去掉，模型就看不到问题了。
 
-如果用了 label smoothing，梯度会变成 $(1-\epsilon)(p - e\_y) + \epsilon(p - u)$，其中 $u$ 是均匀分布——相当于给「错误 token 也不要压到 0」留了余地。
+如果用了 label smoothing（ $\epsilon$ 一般取 0.1 ），梯度会变成 $(1-\epsilon)(p - e\_y) + \epsilon(p - u)$。这里的 $u$ 是均匀分布，每个词都是 $1/V$；直观上相当于给「错误 token 也不要压到 0」留了余地。
 
 #### 1.6.7 参数更新与超参
 
