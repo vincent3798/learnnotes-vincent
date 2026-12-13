@@ -44,7 +44,7 @@ $$
 \mathrm{input\_ids}_{[B, L]} \rightarrow \text{Embedding}_{[B, L, d]} \rightarrow \text{Transformer} \times N \rightarrow \text{logits}_{[B, L, V]}
 $$
 
-logits 的含义是：**位置 $t$ 的向量，是模型对「$t+1$ 位置该是哪个 token」的打分**。经过 softmax 后就是概率分布：
+logits 的含义是：**位置 $t$ 的向量，是模型对「 $t+1$ 位置该是哪个 token 」的打分**。经过 softmax 后就是概率分布：
 
 $$
 p_\theta(y_t \mid y_{\lt t}) = \mathrm{softmax}(\text{logits}_t)[y_t]
@@ -107,32 +107,49 @@ optimizer.step(); optimizer.zero_grad()          # 更新并清零
 
 `loss.backward()` 做的事，是沿着计算图把「每个参数该往哪调、调多少」算出来。要理解它算的是什么，得先看链式法则的起点：损失对 logits 的梯度。
 
-后面的推导反复用同一套记号，先看这张表：
+后面的推导反复用同一套记号，按用途分成四组，先看一遍：
 
-| 符号 | 含义 | 形状 / 取值 |
-| --- | --- | --- |
-| $t$ | 序列中的某个位置 | 整数 |
-| $y\_t$ | 位置 $t$ 的真实 token，也就是 label | 词表下标 |
-| $y\_{\lt t}$ | 位置 $t$ 之前的全部 token，即上文 | 序列 |
-| $V$ | 词表大小 | Qwen2.5 约 15 万 |
-| $z\_t$ | 位置 $t$ 的 logits 向量 | $V$ 维 |
-| $z\_{t,j}$ | 该向量第 $j$ 个分量，即模型给第 $j$ 个词的原始分数 | 实数 |
-| $p\_t$ | 位置 $t$ 的完整概率分布，softmax 之后 | $V$ 维，和为 1 |
-| $p\_{t,j}$ | 其中第 $j$ 个词的概率 | 0 ~ 1 |
-| $e\_{y\_t}$ | one-hot 向量：正确 token 处为 1，其余为 0 | $V$ 维 |
-| $\mathbf{1}[j = y\_t]$ | 示性函数，和 one-hot 同义，只是写成标量形式 | 0 或 1 |
-| $\mathcal{L}\_t$ | 单个位置的损失 | 标量 |
-| $\mathcal{L}$ | 整个 batch 的平均损失 | 标量 |
-| $h\_t$ | 最后一层 Transformer 输出的隐状态 | $d$ 维 |
-| $d$ | 隐层维度 | Qwen2.5-7B 为 3584 |
-| $W$ | lm_head 权重矩阵，把 $h$ 映射成 $z$ | $V \times d$ |
-| $\top$ | 转置 | — |
-| $M\_t$ | 掩码：response 为 1，prompt 和 padding 为 0 | 0 或 1 |
-| $N$ | 一条序列里参与 loss 的 token 数 | 整数 |
-| $B$ | batch 大小 | 整数 |
-| $L$ | 序列长度 | 整数 |
-| $\epsilon$ | label smoothing 系数 | 0 ~ 1，常用 0.1 |
-| $u$ | 均匀分布 | 每个词 $1/V$ |
+**一、序列与索引**
+
+| 符号 | 含义 |
+| --- | --- |
+| $t$ | 序列中的某个位置 |
+| $y\_t$ | 位置 $t$ 的真实 token，即 label |
+| $y\_{\lt t}$ | 位置 $t$ 之前的全部 token，即上文 |
+| $L$ | 序列长度 |
+| $B$ | batch 大小 |
+
+**二、logits 与概率**
+
+| 符号 | 含义 |
+| --- | --- |
+| $V$ | 词表大小，Qwen2.5 约 15 万 |
+| $z\_t$ | 位置 $t$ 的 logits 向量，长度 $V$ |
+| $z\_{t,j}$ | 第 $j$ 个词的原始分数 |
+| $p\_t$ | 位置 $t$ 的概率分布，softmax 之后，和为 1 |
+| $p\_{t,j}$ | 第 $j$ 个词的概率 |
+| $e\_{y\_t}$ | one-hot 向量，正确 token 处为 1 |
+| $\mathbf{1}[j = y\_t]$ | 示性函数，与 one-hot 同义 |
+
+**三、模型与权重**
+
+| 符号 | 含义 |
+| --- | --- |
+| $h\_t$ | 最后一层输出的隐状态，长度 $d$ |
+| $d$ | 隐层维度，Qwen2.5-7B 为 3584 |
+| $W$ | lm_head 权重，把 $h$ 映射成 $z$，大小 $V \times d$ |
+| $\top$ | 转置 |
+
+**四、损失、掩码与超参**
+
+| 符号 | 含义 |
+| --- | --- |
+| $\mathcal{L}\_t$ | 单个位置的损失 |
+| $\mathcal{L}$ | 整个 batch 的平均损失 |
+| $M\_t$ | 掩码：response 为 1，prompt 与 padding 为 0 |
+| $N$ | 一条序列中参与 loss 的 token 数 |
+| $\epsilon$ | label smoothing 系数，常用 0.1 |
+| $u$ | 均匀分布，每个词 $1/V$ |
 
 #### 1.6.1 梯度的起点
 
