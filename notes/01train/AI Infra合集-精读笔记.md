@@ -1,10 +1,3 @@
-<style>
-article img, figure img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
-figure { margin: 1.6em 0; }
-figcaption { font-size: 0.88em; color: #6b6459; text-align: center; margin-top: 0.5em; }
-blockquote p, blockquote { text-align: left; }
-table { display: block; overflow-x: auto; }
-</style>
 
 # AI Infra 合集｜1 小时讲透算子、CUDA、NVLink · 精读笔记
 
